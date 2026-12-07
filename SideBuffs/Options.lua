@@ -89,6 +89,9 @@ local function CreateStepperRow(parent, titleText, x, y, getValueText, onMinus, 
     local valText = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     valText:SetPoint("LEFT", minusBtn, "RIGHT", 8, 0)
     valText:SetWidth(60)
+    if valText.SetJustifyH then
+        valText:SetJustifyH("CENTER")
+    end
     valText:SetText(getValueText())
 
     CreateSmallActionButton(parent, "+", 24, x + 266, y, function()
@@ -275,6 +278,10 @@ function ns.RegisterOptionsPanel()
 end
 
 function ns.OpenOptionsPanel()
+    if InCombatLockdown and InCombatLockdown() then
+        ns.Say("Cannot open Settings panel during combat; try again after combat.")
+        return false
+    end
     if optionsCategoryID and Settings and Settings.OpenToCategory then
         local ok = pcall(Settings.OpenToCategory, optionsCategoryID)
         if ok then return true end
@@ -284,6 +291,13 @@ function ns.OpenOptionsPanel()
 end
 
 -- ─── Slash Commands (/sb and /sidebuffs) ─────────────────────────────────────
+
+local function CombatNote()
+    if InCombatLockdown and InCombatLockdown() then
+        return " (secure button layout updates apply after combat)"
+    end
+    return ""
+end
 
 local function PrintStatus()
     local db = ns.EnsureDB()
@@ -300,7 +314,7 @@ local function PrintStatus()
     end
 
     ns.Say(string.format(
-        "Status: %s | Buffs: %s%s | GroupMin: %d | Click: %s | Side: %s (%d,%d) | Size: %d | Warn: %ds",
+        "Status: %s | Buffs: %s%s | GroupMin: %d | Click: %s | Side: %s (raid %d,%d / player %d,%d) | Size: %d | Warn: %ds",
         db.enabled and "|cff55ff55ON|r" or "|cffff5555OFF|r",
         table.concat(buffParts, ", "),
         extra,
@@ -309,6 +323,8 @@ local function PrintStatus()
         db.side,
         db.offsetX,
         db.offsetY,
+        db.playerOffsetX,
+        db.playerOffsetY,
         db.iconSize,
         db.warnSeconds
     ))
@@ -321,7 +337,8 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb config | options|r          open Blizzard Settings panel")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb on | off|r                  enable/disable icons")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb side left | right|r         place icons on left or right side")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb offset <x> <y>|r            horizontal gap (x) and vertical nudge (y)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb offset <x> <y>|r            raid/party frame gap (x) and vertical nudge (y) (-200..200)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb playeroffset <x> <y>|r      solo PlayerFrame gap (x) and vertical nudge (y) (-200..200)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb size <12-36>|r              icon size in pixels (default 20)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb groupmin <1-5>|r            raid: min missing in subgroup for group buff")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb buff <id> on | off|r        toggle a tracked buff for your class")
@@ -382,34 +399,45 @@ function ns.HandleSlashCommand(msg)
             db.side = a1
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
-            ns.Say("Icon side set to |cffffffff" .. a1 .. "|r.")
+            ns.Say("Icon side set to |cffffffff" .. a1 .. "|r." .. CombatNote())
         else
             ns.Say("Usage: /sb side left|right")
         end
     elseif cmd == "offset" then
         local x, y = tonumber(a1), tonumber(a2)
-        if x and y then
-            db.offsetX = x
-            db.offsetY = y
+        if ns.IsFiniteNumber(x) and ns.IsFiniteNumber(y) then
+            db.offsetX = ns.Clamp(ns.Round(x), -200, 200)
+            db.offsetY = ns.Clamp(ns.Round(y), -200, 200)
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
-            ns.Say(string.format("Offset set to (%d, %d).", x, y))
+            ns.Say(string.format("Raid/party offset set to (%d, %d).%s", db.offsetX, db.offsetY, CombatNote()))
         else
-            ns.Say("Usage: /sb offset <x> <y>")
+            ns.Say("Usage: /sb offset <x> <y> (-200..200)")
+        end
+    elseif cmd == "playeroffset" then
+        local x, y = tonumber(a1), tonumber(a2)
+        if ns.IsFiniteNumber(x) and ns.IsFiniteNumber(y) then
+            db.playerOffsetX = ns.Clamp(ns.Round(x), -200, 200)
+            db.playerOffsetY = ns.Clamp(ns.Round(y), -200, 200)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say(string.format("Solo PlayerFrame offset set to (%d, %d).%s", db.playerOffsetX, db.playerOffsetY, CombatNote()))
+        else
+            ns.Say("Usage: /sb playeroffset <x> <y> (-200..200)")
         end
     elseif cmd == "size" then
         local n = tonumber(a1)
-        if n and n >= 12 and n <= 36 then
+        if ns.IsFiniteNumber(n) and n >= 12 and n <= 36 then
             db.iconSize = floor(n + 0.5)
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
-            ns.Say("Icon size set to " .. db.iconSize .. "px.")
+            ns.Say("Icon size set to " .. db.iconSize .. "px." .. CombatNote())
         else
             ns.Say("Usage: /sb size <12-36>")
         end
     elseif cmd == "groupmin" then
         local n = tonumber(a1)
-        if n and n >= 1 and n <= 5 then
+        if ns.IsFiniteNumber(n) and n >= 1 and n <= 5 then
             db.groupMinMissing = floor(n + 0.5)
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
@@ -446,7 +474,7 @@ function ns.HandleSlashCommand(msg)
             db.clickToCast = (a1 == "on")
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
-            ns.Say("Click-to-cast: " .. (db.clickToCast and "ON" or "OFF"))
+            ns.Say("Click-to-cast: " .. (db.clickToCast and "ON" or "OFF") .. CombatNote())
         else
             ns.Say("Usage: /sb click on|off")
         end
@@ -461,7 +489,7 @@ function ns.HandleSlashCommand(msg)
         end
     elseif cmd == "warn" then
         local n = tonumber(a1)
-        if n and n >= 0 and n <= 1800 then
+        if ns.IsFiniteNumber(n) and n >= 0 and n <= 1800 then
             db.warnSeconds = floor(n + 0.5)
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
@@ -474,7 +502,7 @@ function ns.HandleSlashCommand(msg)
         if ns.ForgetRoster then ns.ForgetRoster() end
         ns.SyncOptionsPanel()
         if ns.RefreshAll then ns.RefreshAll() end
-        ns.Say("Settings reset to defaults.")
+        ns.Say("Settings reset to defaults." .. CombatNote())
     else
         PrintHelp()
     end

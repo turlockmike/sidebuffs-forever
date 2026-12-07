@@ -1,6 +1,7 @@
 -- ============================================================================
 -- SideBuffs - Roster.lua
--- Cached tank detection, raid subgroup mapping, eligibility, and cast rules
+-- Cached tank detection, raid subgroup mapping, eligibility, level downranking,
+-- reagent checks, and single/group cast selection
 -- ============================================================================
 
 local _, ns = ...
@@ -119,11 +120,21 @@ function ns.EffectiveThornsMode()
     return "self"
 end
 
+local function tryUnitHasManaClass(unit)
+    local _, cls = UnitClass(unit)
+    if issecretvalue and issecretvalue(cls) then
+        return false
+    end
+    if type(cls) ~= "string" then
+        return false
+    end
+    return ns.MANA_CLASSES[cls] == true
+end
+
 function ns.UnitHasManaClass(unit)
     if not unit or not UnitClass then return false end
-    local ok, _, cls = pcall(UnitClass, unit)
-    if not ok or type(cls) ~= "string" then return false end
-    return ns.MANA_CLASSES[cls] == true
+    local ok, isMana = pcall(tryUnitHasManaClass, unit)
+    return ok and (isMana == true) or false
 end
 
 function ns.UnitIsAliveFriendly(unit)
@@ -135,11 +146,25 @@ function ns.UnitIsAliveFriendly(unit)
     return true
 end
 
+local function MinKnownTargetLevel(def)
+    local minLvl = def.minSingleTargetLevel
+    if def.minGroupTargetLevel and (not minLvl or def.minGroupTargetLevel < minLvl) then
+        minLvl = def.minGroupTargetLevel
+    end
+    return minLvl
+end
+
 function ns.UnitIsEligibleForBuff(unit, def)
     if not def or not ns.UnitIsAliveFriendly(unit) then
         return false
     end
     if not ns.IsBuffEnabled(def) or not ns.HasKnowableBuff(def) then
+        return false
+    end
+
+    local targetLevel = ns.SafeUnitLevel(unit)
+    local minLvl = MinKnownTargetLevel(def)
+    if targetLevel and minLvl and targetLevel < minLvl then
         return false
     end
 
@@ -198,28 +223,98 @@ function ns.CountSubgroupMissing(def, subgroup)
     return missing
 end
 
--- Returns primarySpell, iconTexture, secondarySpell (nil if no secondary)
-function ns.GetActiveCastSpell(def, unit)
-    if not def then return nil, nil, nil end
+-- ─── Rank Selection (Target-Level Downranking & Reagent Checking) ────────────
 
-    if def.groupID and def.knowsGroup and IsInRaid and IsInRaid() then
+local function PickSingleRank(def, targetLevel)
+    local ranks = def.knownSingleRanks
+    if not ranks or #ranks == 0 then return nil end
+    for i = #ranks, 1, -1 do
+        local r = ranks[i]
+        if not targetLevel or r.minLevel <= targetLevel then
+            return r
+        end
+    end
+    return nil
+end
+
+local function PickGroupRank(def, targetLevel)
+    local ranks = def.knownGroupRanks
+    if not ranks or #ranks == 0 then return nil, nil end
+
+    local bestLevelRank = nil
+    for i = #ranks, 1, -1 do
+        local r = ranks[i]
+        if not targetLevel or r.minLevel <= targetLevel then
+            if not bestLevelRank then
+                bestLevelRank = r
+            end
+            if not r.reagentID or ns.GetItemCountSafe(r.reagentID) > 0 then
+                return r, nil
+            end
+        end
+    end
+
+    if bestLevelRank and bestLevelRank.reagentID then
+        local rName = ns.SafeItemName(bestLevelRank.reagentID, bestLevelRank.reagentName)
+        return nil, ("Group buff skipped: 0 " .. rName)
+    end
+    return nil, nil
+end
+
+-- Max known rank binds localized spell name; downranks bind numeric spellID
+-- so WoW Forever casts the exact rank cleanly regardless of client locale.
+local function FormatRankBinding(spellName, rankObj, maxRankObj)
+    if not rankObj then return nil, nil end
+    if maxRankObj and rankObj.id == maxRankObj.id then
+        return spellName, spellName
+    end
+    return rankObj.id, string.format("%s (Rank %d)", spellName, rankObj.rank)
+end
+
+-- Returns: primarySpell, iconTex, secondarySpell, primaryLabel, secondaryLabel, tipNote
+function ns.GetActiveCastSpell(def, unit)
+    if not def then return nil, nil, nil, nil, nil, nil end
+
+    local targetLevel = unit and ns.SafeUnitLevel(unit) or nil
+    local sRank = def.knowsSingle and PickSingleRank(def, targetLevel) or nil
+    local sSpell, sLabel = FormatRankBinding(def.singleName, sRank, def.maxSingleRank)
+
+    if def.knowsGroup and IsInRaid and IsInRaid() then
+        local gRank, reagentNote = PickGroupRank(def, targetLevel)
+        local gSpell, gLabel = FormatRankBinding(def.groupName, gRank, def.maxGroupRank)
+
         local minMissing = (ns.db and ns.db.groupMinMissing) or 3
         local sg = unit and ns.GetUnitSubgroup(unit) or nil
-        if sg and ns.CountSubgroupMissing(def, sg) >= minMissing then
-            local sec = def.knowsSingle and def.singleName or nil
-            return def.groupName, def.groupIcon, sec
+        local wantGroup = (sg ~= nil) and (ns.CountSubgroupMissing(def, sg) >= minMissing)
+
+        if gRank then
+            if wantGroup then
+                return gSpell, def.groupIcon, sSpell, gLabel, sLabel, nil
+            elseif sRank then
+                return sSpell, def.singleIcon, gSpell, sLabel, gLabel, nil
+            else
+                return gSpell, def.groupIcon, nil, gLabel, nil, nil
+            end
+        else
+            if sRank then
+                return sSpell, def.singleIcon, nil, sLabel, nil, reagentNote
+            end
+            return nil, nil, nil, nil, nil, reagentNote
         end
-        if def.knowsSingle then
-            return def.singleName, def.singleIcon, def.groupName
-        end
-        return def.groupName, def.groupIcon, nil
     end
 
-    if def.knowsSingle then
-        return def.singleName, def.singleIcon, nil
+    if sRank then
+        return sSpell, def.singleIcon, nil, sLabel, nil, nil
     end
-    if def.groupID and def.knowsGroup then
-        return def.groupName, def.groupIcon, nil
+
+    if def.knowsGroup then
+        local gRank, reagentNote = PickGroupRank(def, targetLevel)
+        if gRank then
+            local gSpell, gLabel = FormatRankBinding(def.groupName, gRank, def.maxGroupRank)
+            return gSpell, def.groupIcon, nil, gLabel, nil, nil
+        end
+        return nil, nil, nil, nil, nil, reagentNote
     end
-    return def.singleName, def.singleIcon, nil
+
+    return nil, nil, nil, nil, nil, nil
 end

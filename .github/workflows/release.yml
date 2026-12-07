@@ -63,7 +63,6 @@ jobs:
           files: ${{ steps.meta.outputs.zip_name }}
 
       - name: Upload to CurseForge
-        if: ${{ secrets.CF_API_TOKEN != '' && secrets.CF_PROJECT_ID != '' && vars.CF_GAME_VERSION_IDS != '' }}
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_PROJECT_ID: ${{ secrets.CF_PROJECT_ID }}
@@ -71,11 +70,16 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
         run: |
+          if [ -z "${CF_API_TOKEN}" ] || [ -z "${CF_PROJECT_ID}" ] || [ -z "${CF_GAME_VERSION_IDS}" ]; then
+            echo "Skipping CurseForge upload (CF_API_TOKEN, CF_PROJECT_ID, or CF_GAME_VERSION_IDS not configured)."
+            exit 0
+          fi
+          GIDS_CLEAN="$(printf '%s' "${CF_GAME_VERSION_IDS}" | tr -d '[] ')"
           CHANGELOG_TEXT="$(cat release_notes.md)"
           METADATA="$(jq -cn \
             --arg cl "$CHANGELOG_TEXT" \
             --arg name "SideBuffs ${RELEASE_VERSION}" \
-            --argjson gids "[${CF_GAME_VERSION_IDS}]" \
+            --argjson gids "[${GIDS_CLEAN}]" \
             '{
               changelog: $cl,
               changelogType: "markdown",

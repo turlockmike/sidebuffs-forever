@@ -187,6 +187,16 @@ if relData then
         "release.yml omits CurseForge relations (standalone addon)")
     check(relData:find("check_packaging%.lua") ~= nil and relData:find("test_sidebuffs%.lua") ~= nil,
         "release.yml runs both check_packaging.lua and test_sidebuffs.lua")
+
+    local hasSecretInIf = false
+    for line in relData:gmatch("[^\r\n]+") do
+        if line:match("^%s*if:%s*.*secrets%.") then
+            hasSecretInIf = true
+            break
+        end
+    end
+    check(not hasSecretInIf,
+        "release.yml never references secrets.* inside a step if: condition")
 end
 
 local ciData = readAll(".github/workflows/ci.yml")

@@ -7,10 +7,21 @@ local addonName, ns = ...
 
 local floor = math.floor
 local max   = math.max
-local min   = math.min
+local huge  = math.huge
 
 ns.ADDON_NAME = addonName or "SideBuffs"
-ns.VERSION    = "1.0.0"
+
+local function ReadTOCVersion()
+    if C_AddOns and C_AddOns.GetAddOnMetadata then
+        local ok, ver = pcall(C_AddOns.GetAddOnMetadata, ns.ADDON_NAME, "Version")
+        if ok and type(ver) == "string" and ver ~= "" then
+            return ver
+        end
+    end
+    return "1.0.0"
+end
+
+ns.VERSION = ReadTOCVersion()
 
 -- ─── Pure Lua 5.1 Helpers ────────────────────────────────────────────────────
 
@@ -33,21 +44,31 @@ function ns.Trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+function ns.IsFiniteNumber(val)
+    return type(val) == "number" and val == val and val ~= huge and val ~= -huge
+end
+
 function ns.Clamp(val, lo, hi)
+    if not ns.IsFiniteNumber(val) then
+        return lo
+    end
     if val < lo then return lo end
     if val > hi then return hi end
     return val
 end
 
 function ns.Round(val)
+    if not ns.IsFiniteNumber(val) then return 0 end
     return floor(val + 0.5)
 end
 
 function ns.FormatShortTime(secs)
-    if secs >= 60 then
-        return floor(secs / 60) .. "m"
+    if not ns.IsFiniteNumber(secs) then return "0" end
+    local rounded = floor(secs + 0.5)
+    if rounded >= 60 then
+        return floor(rounded / 60) .. "m"
     end
-    return tostring(floor(secs + 0.5))
+    return tostring(max(0, rounded))
 end
 
 function ns.Say(msg)
@@ -70,10 +91,10 @@ ns.DEFAULTS = {
     side            = "right",   -- "right" | "left"
     iconSize        = 20,        -- 12..36
     iconSpacing     = 2,         -- 0..16
-    offsetX         = 3,
-    offsetY         = 0,
-    playerOffsetX   = 4,
-    playerOffsetY   = 0,
+    offsetX         = 3,         -- -200..200
+    offsetY         = 0,         -- -200..200
+    playerOffsetX   = 4,         -- -200..200
+    playerOffsetY   = 0,         -- -200..200
     showOnPlayer    = true,
     clickToCast     = true,
     groupMinMissing = 3,         -- 1..5
@@ -94,6 +115,12 @@ ns.VALID_THORNS_MODES = {
     everyone = true,
     off      = true,
 }
+
+local function SanitizeOffset(raw, fallback)
+    local n = tonumber(raw)
+    if not ns.IsFiniteNumber(n) then return fallback end
+    return ns.Clamp(ns.Round(n), -200, 200)
+end
 
 local function SanitizeDB(db)
     for k, v in pairs(ns.DEFAULTS) do
@@ -118,24 +145,24 @@ local function SanitizeDB(db)
     end
 
     local iconSize = tonumber(db.iconSize)
-    db.iconSize = iconSize and ns.Clamp(ns.Round(iconSize), 12, 36) or ns.DEFAULTS.iconSize
+    db.iconSize = ns.IsFiniteNumber(iconSize) and ns.Clamp(ns.Round(iconSize), 12, 36) or ns.DEFAULTS.iconSize
 
     local spacing = tonumber(db.iconSpacing)
-    db.iconSpacing = spacing and ns.Clamp(ns.Round(spacing), 0, 16) or ns.DEFAULTS.iconSpacing
+    db.iconSpacing = ns.IsFiniteNumber(spacing) and ns.Clamp(ns.Round(spacing), 0, 16) or ns.DEFAULTS.iconSpacing
 
-    db.offsetX       = tonumber(db.offsetX)       or ns.DEFAULTS.offsetX
-    db.offsetY       = tonumber(db.offsetY)       or ns.DEFAULTS.offsetY
-    db.playerOffsetX = tonumber(db.playerOffsetX) or ns.DEFAULTS.playerOffsetX
-    db.playerOffsetY = tonumber(db.playerOffsetY) or ns.DEFAULTS.playerOffsetY
+    db.offsetX       = SanitizeOffset(db.offsetX,       ns.DEFAULTS.offsetX)
+    db.offsetY       = SanitizeOffset(db.offsetY,       ns.DEFAULTS.offsetY)
+    db.playerOffsetX = SanitizeOffset(db.playerOffsetX, ns.DEFAULTS.playerOffsetX)
+    db.playerOffsetY = SanitizeOffset(db.playerOffsetY, ns.DEFAULTS.playerOffsetY)
 
     local groupMin = tonumber(db.groupMinMissing)
-    db.groupMinMissing = groupMin and ns.Clamp(ns.Round(groupMin), 1, 5) or ns.DEFAULTS.groupMinMissing
+    db.groupMinMissing = ns.IsFiniteNumber(groupMin) and ns.Clamp(ns.Round(groupMin), 1, 5) or ns.DEFAULTS.groupMinMissing
 
     local warnSec = tonumber(db.warnSeconds)
-    db.warnSeconds = warnSec and ns.Clamp(ns.Round(warnSec), 0, 1800) or ns.DEFAULTS.warnSeconds
+    db.warnSeconds = ns.IsFiniteNumber(warnSec) and ns.Clamp(ns.Round(warnSec), 0, 1800) or ns.DEFAULTS.warnSeconds
 
     local oorAlpha = tonumber(db.outOfRangeAlpha)
-    db.outOfRangeAlpha = oorAlpha and ns.Clamp(oorAlpha, 0.1, 1.0) or ns.DEFAULTS.outOfRangeAlpha
+    db.outOfRangeAlpha = ns.IsFiniteNumber(oorAlpha) and ns.Clamp(oorAlpha, 0.1, 1.0) or ns.DEFAULTS.outOfRangeAlpha
 
     return db
 end
@@ -207,23 +234,73 @@ function ns.KnowsSpell(spellID)
     return false
 end
 
-local function tryCheckSpellRange(spellName, unit)
-    local res = C_Spell.IsSpellInRange(spellName, unit)
+local function tryCheckSpellRange(spellRef, unit)
+    local res = C_Spell.IsSpellInRange(spellRef, unit)
+    if issecretvalue and issecretvalue(res) then return nil end
     if res == nil then return nil end
     return (res == true or res == 1)
 end
 
-function ns.IsSpellInRangeSafe(spellName, unit)
-    if not spellName or not unit or not UnitExists(unit) then return true end
+function ns.IsSpellInRangeSafe(spellRef, unit)
+    if not spellRef or not unit or not UnitExists(unit) then return true end
     if UnitIsUnit(unit, "player") then return true end
     if not UnitIsConnected(unit) then return false end
     if C_Spell and C_Spell.IsSpellInRange then
-        local ok, inRange = pcall(tryCheckSpellRange, spellName, unit)
+        local ok, inRange = pcall(tryCheckSpellRange, spellRef, unit)
         if ok and inRange ~= nil then
             return inRange
         end
     end
     return true
+end
+
+local function tryGetItemCount(itemID)
+    local count
+    if C_Item and C_Item.GetItemCount then
+        count = C_Item.GetItemCount(itemID)
+    elseif GetItemCount then
+        count = GetItemCount(itemID)
+    else
+        return nil
+    end
+    if issecretvalue and issecretvalue(count) then
+        return nil
+    end
+    if ns.IsFiniteNumber(count) then
+        return count
+    end
+    return nil
+end
+
+function ns.GetItemCountSafe(itemID)
+    if not itemID then return 0 end
+    local ok, count = pcall(tryGetItemCount, itemID)
+    if ok and type(count) == "number" then
+        return count
+    end
+    return 0
+end
+
+local function tryGetItemName(itemID)
+    if C_Item and C_Item.GetItemNameByID then
+        local nm = C_Item.GetItemNameByID(itemID)
+        if type(nm) == "string" and nm ~= "" then return nm end
+    end
+    if C_Item and C_Item.GetItemInfo then
+        local nm = C_Item.GetItemInfo(itemID)
+        if type(nm) == "string" and nm ~= "" then return nm end
+    end
+    return nil
+end
+
+function ns.SafeItemName(itemID, fallback)
+    if itemID then
+        local ok, nm = pcall(tryGetItemName, itemID)
+        if ok and type(nm) == "string" and nm ~= "" then
+            return nm
+        end
+    end
+    return fallback or "reagent"
 end
 
 local function tryGetUnitGUID(unit)
@@ -246,8 +323,29 @@ function ns.SafeUnitGUID(unit)
     return nil
 end
 
+local function tryGetUnitLevel(unit)
+    local lvl = UnitLevel(unit)
+    if issecretvalue and issecretvalue(lvl) then
+        return nil
+    end
+    if ns.IsFiniteNumber(lvl) and lvl > 0 then
+        return lvl
+    end
+    return nil
+end
+
+function ns.SafeUnitLevel(unit)
+    if not unit or not UnitLevel then return nil end
+    local ok, lvl = pcall(tryGetUnitLevel, unit)
+    if ok and type(lvl) == "number" and lvl > 0 then
+        return lvl
+    end
+    return nil
+end
+
 local function tryAurasAreSecret()
     local secret = C_Secrets.ShouldAurasBeSecret()
+    if issecretvalue and issecretvalue(secret) then return false end
     return secret == true
 end
 

@@ -42,7 +42,8 @@ Use `/sb` or `/sidebuffs`:
 - `/sb config` or `/sb options` — open the Blizzard Settings panel
 - `/sb on` | `/sb off` — enable or disable SideBuffs
 - `/sb side left` | `/sb side right` — anchor icons on the left or right edge of frames (default `right`)
-- `/sb offset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` (default `3 0`)
+- `/sb offset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` for raid/party frames (default `3 0`, range `-200..200`)
+- `/sb playeroffset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` for solo `PlayerFrame` (default `4 0`, range `-200..200`)
 - `/sb size <12-36>` — set icon size in pixels (default `20`)
 - `/sb groupmin <1-5>` — set raid subgroup missing threshold for group buffs (default `3`)
 - `/sb buff <id> on|off` — toggle a tracked buff (e.g. `/sb buff shadow on`)

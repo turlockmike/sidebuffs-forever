@@ -12,10 +12,20 @@ local trackedFrames = {}
 local anyIconVisible = false
 local hooksInstalled = false
 
--- ─── Frame Validation ────────────────────────────────────────────────────────
+-- ─── Forbidden & Supported Frame Validation ──────────────────────────────────
+
+local function IsForbiddenFrame(frame)
+    if not frame or type(frame) ~= "table" then return true end
+    if frame.IsForbidden then
+        local ok, forbidden = pcall(frame.IsForbidden, frame)
+        if not ok or forbidden then return true end
+    end
+    return false
+end
 
 function ns.IsSupportedRaidOrPartyFrame(frame)
-    if not frame or type(frame) ~= "table" then return false end
+    if IsForbiddenFrame(frame) then return false end
+
     local name = frame.GetName and frame:GetName()
     if type(name) == "string" then
         if name:match("^CompactRaidFrame%d+$")
@@ -29,7 +39,7 @@ function ns.IsSupportedRaidOrPartyFrame(frame)
     end
 
     if PartyFrame and frame.GetParent and frame:GetParent() == PartyFrame then
-        local unit = frame.unit
+        local unit = frame.displayedUnit or frame.unit
         if type(unit) == "string" and unit:match("^party%d+$") then
             return true
         end
@@ -39,7 +49,7 @@ end
 
 function ns.GetFrameUnit(frame, isPlayerFrame)
     if isPlayerFrame then return "player" end
-    if not frame then return nil end
+    if IsForbiddenFrame(frame) then return nil end
     local unit = frame.displayedUnit or frame.unit
     if ns.IsValidUnitToken(unit) then
         return unit
@@ -92,14 +102,27 @@ local function AttachIconVisuals(widget, borderR, borderG, borderB)
     end
     text:Hide()
     widget.text = text
+
+    widget._lastBorderR = borderR
+    widget._lastBorderG = borderG
+    widget._lastBorderB = borderB
+    widget._lastText    = false
+    widget._lastTex     = nil
+    widget._lastAlpha   = nil
 end
 
 local function SetWidgetBorderColor(widget, r, g, b)
+    if widget._lastBorderR == r and widget._lastBorderG == g and widget._lastBorderB == b then
+        return
+    end
     local edges = widget.edges
     if not edges then return end
     for i = 1, 4 do
         edges[i]:SetColorTexture(r, g, b, 0.95)
     end
+    widget._lastBorderR = r
+    widget._lastBorderG = g
+    widget._lastBorderB = b
 end
 
 local function CreateSecureIconButton(def)
@@ -124,9 +147,12 @@ local function CreateSecureIconButton(def)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine(self._tipTitle or "SideBuffs", 1, 0.49, 0.04)
-        GameTooltip:AddLine("Left-click: " .. self._tipPrimary, 1, 1, 1)
+        GameTooltip:AddLine("Left-click: " .. tostring(self._tipPrimary), 1, 1, 1)
         if self._tipSecondary and self._tipSecondary ~= self._tipPrimary then
-            GameTooltip:AddLine("Right-click: " .. self._tipSecondary, 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("Right-click: " .. tostring(self._tipSecondary), 0.85, 0.85, 0.85)
+        end
+        if self._tipNote then
+            GameTooltip:AddLine(tostring(self._tipNote), 1.0, 0.82, 0.25)
         end
         GameTooltip:Show()
     end)
@@ -141,8 +167,10 @@ local function CreateSecureIconButton(def)
     return btn
 end
 
-local function CreateFallbackIcon(parent, def)
-    local f = CreateFrame("Frame", nil, parent)
+-- Always parent fallback icons to UIParent (never to protected Blizzard frames)
+-- so combat never mutates Blizzard children and scale matches secure buttons.
+local function CreateFallbackIcon(def)
+    local f = CreateFrame("Frame", nil, UIParent)
     f:EnableMouse(false)
     f:SetFrameStrata("HIGH")
     f:SetFrameLevel(48)
@@ -156,9 +184,21 @@ local function PositionSideWidget(widget, targetFrame, isPlayerFrame, slotIndex)
     local db      = ns.db or ns.DEFAULTS
     local size    = db.iconSize or 20
     local spacing = db.iconSpacing or 2
-    local isLeft  = (db.side == "left")
+    local side    = db.side or "right"
+    local isLeft  = (side == "left")
     local ox      = isPlayerFrame and (db.playerOffsetX or 4) or (db.offsetX or 3)
     local oy      = isPlayerFrame and (db.playerOffsetY or 0) or (db.offsetY or 0)
+
+    if widget._lFrame == targetFrame
+        and widget._lSide == side
+        and widget._lSize == size
+        and widget._lSpace == spacing
+        and widget._lOx == ox
+        and widget._lOy == oy
+        and widget._lSlot == slotIndex
+    then
+        return
+    end
 
     local myPoint    = isLeft and "RIGHT" or "LEFT"
     local theirPoint = isLeft and "LEFT"  or "RIGHT"
@@ -168,6 +208,14 @@ local function PositionSideWidget(widget, targetFrame, isPlayerFrame, slotIndex)
     widget:SetSize(size, size)
     widget:ClearAllPoints()
     widget:SetPoint(myPoint, targetFrame, theirPoint, x, oy)
+
+    widget._lFrame = targetFrame
+    widget._lSide  = side
+    widget._lSize  = size
+    widget._lSpace = spacing
+    widget._lOx    = ox
+    widget._lOy    = oy
+    widget._lSlot  = slotIndex
 end
 
 local function HideSlotPair(btn, fallback)
@@ -175,8 +223,14 @@ local function HideSlotPair(btn, fallback)
         fallback:Hide()
     end
     if btn and btn:IsShown() then
+        btn._tipPrimary   = nil
+        btn._tipSecondary = nil
+        btn._tipNote      = nil
         if InCombatLockdown and InCombatLockdown() then
-            btn:SetAlpha(0)
+            if btn._lastAlpha ~= 0 then
+                btn:SetAlpha(0)
+                btn._lastAlpha = 0
+            end
         else
             btn:Hide()
         end
@@ -196,6 +250,7 @@ local function HideOverlay(ov)
 end
 
 function ns.GetOrCreateOverlay(blizzFrame, isPlayerFrame)
+    if IsForbiddenFrame(blizzFrame) then return nil end
     local ov = overlays[blizzFrame]
     if ov then return ov end
 
@@ -211,6 +266,9 @@ function ns.GetOrCreateOverlay(blizzFrame, isPlayerFrame)
     if blizzFrame.HookScript then
         pcall(blizzFrame.HookScript, blizzFrame, "OnHide", function()
             HideOverlay(ov)
+            if not ov.isPlayerFrame and ns.isSupportedClass and ns.ScheduleRefresh then
+                ns.ScheduleRefresh()
+            end
         end)
     end
 
@@ -220,27 +278,55 @@ end
 local function GetOrCreateFallback(ov, def)
     local fb = ov.fallbacks[def.id]
     if not fb then
-        fb = CreateFallbackIcon(ov.frame, def)
+        fb = CreateFallbackIcon(def)
         ov.fallbacks[def.id] = fb
     end
     return fb
 end
 
 local function ApplyVisualState(widget, def, iconTex, alpha, expiring, rem)
-    widget.tex:SetTexture(iconTex)
-    widget:SetAlpha(alpha)
+    if widget._lastTex ~= iconTex then
+        widget.tex:SetTexture(iconTex)
+        widget._lastTex = iconTex
+    end
+    if widget._lastAlpha ~= alpha then
+        widget:SetAlpha(alpha)
+        widget._lastAlpha = alpha
+    end
     if expiring then
         SetWidgetBorderColor(widget, 1.00, 0.85, 0.15)
-        widget.text:SetText(ns.FormatShortTime(rem))
-        widget.text:Show()
+        local txt = ns.FormatShortTime(rem)
+        if widget._lastText ~= txt then
+            widget.text:SetText(txt)
+            if widget._lastText == false then
+                widget.text:Show()
+            end
+            widget._lastText = txt
+        end
     else
         local b = def.border
         SetWidgetBorderColor(widget, b[1], b[2], b[3])
-        widget.text:Hide()
+        if widget._lastText ~= false then
+            widget.text:Hide()
+            widget._lastText = false
+        end
     end
 end
 
-local function RenderSlot(ov, def, slotIndex, unit, iconTex, alpha, expiring, rem, primarySpell, secondarySpell)
+local function NextFreeSlot(slotIndex, occupiedSlots)
+    if not occupiedSlots then return slotIndex end
+    while occupiedSlots[slotIndex] do
+        slotIndex = slotIndex + 1
+    end
+    return slotIndex
+end
+
+-- Returns nextSlotIndex
+local function RenderSlot(
+    ov, def, slotIndex, occupiedSlots, unit,
+    iconTex, alpha, expiring, rem,
+    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote
+)
     local db        = ns.db or ns.DEFAULTS
     local inCombat  = (InCombatLockdown and InCombatLockdown()) and true or false
     local wantClick = (db.clickToCast == true)
@@ -262,16 +348,18 @@ local function RenderSlot(ov, def, slotIndex, unit, iconTex, alpha, expiring, re
         ApplyVisualState(btn, def, iconTex, alpha, expiring, rem)
 
         local init = not btn._attrsInit
-        if init or btn._unit ~= unit then
+        if init or btn._boundUnit ~= unit then
             btn:SetAttribute("unit", unit)
             btn:SetAttribute("unit1", unit)
             btn:SetAttribute("unit2", unit)
-            btn._unit = unit
+            btn._boundUnit = unit
+            btn._unit      = unit
         end
-        if init or btn._spell1 ~= primarySpell then
+        if init or btn._boundSpell1 ~= primarySpell then
             btn:SetAttribute("type1", "spell")
             btn:SetAttribute("spell1", primarySpell)
-            btn._spell1 = primarySpell
+            btn._boundSpell1 = primarySpell
+            btn._spell1      = primarySpell
         end
         if init or btn._spell2 ~= secondarySpell then
             if secondarySpell then
@@ -285,36 +373,58 @@ local function RenderSlot(ov, def, slotIndex, unit, iconTex, alpha, expiring, re
         end
         btn._attrsInit = true
 
-        btn._tipTitle     = def.tipTitle
-        btn._tipPrimary   = primarySpell
-        btn._tipSecondary = secondarySpell
+        btn._slotIndex       = slotIndex
+        btn._boundIconTex    = iconTex
+        btn._tipTitle        = def.tipTitle
+        btn._tipPrimary      = primaryLabel or primarySpell
+        btn._tipSecondary    = secondaryLabel or secondarySpell
+        btn._tipNote         = tipNote
+        btn._boundTipPrimary   = btn._tipPrimary
+        btn._boundTipSecondary = btn._tipSecondary
+        btn._boundTipNote      = tipNote
 
         if not btn:IsShown() then btn:Show() end
-        return
+        return slotIndex + 1
     end
 
     -- 2) In combat with an already-shown secure button bound to the same unit ->
-    --    keep it visible and update visuals only (no protected calls!).
-    if wantClick and btn and inCombat and btn:IsShown() and btn._unit == unit then
+    --    keep it at its locked slot & keep its bound icon/spell/tooltip consistent!
+    if wantClick and btn and inCombat and btn:IsShown() and btn._boundUnit == unit then
         if fb and fb:IsShown() then fb:Hide() end
-        ApplyVisualState(btn, def, iconTex, alpha, expiring, rem)
-        return
+        btn._tipPrimary   = btn._boundTipPrimary
+        btn._tipSecondary = btn._boundTipSecondary
+        btn._tipNote      = btn._boundTipNote
+        local keptTex = btn._boundIconTex or iconTex
+        ApplyVisualState(btn, def, keptTex, alpha, expiring, rem)
+        return slotIndex
     end
 
     -- 3) Non-secure fallback icon (clickToCast disabled, or buff dropped mid-combat
-    --    while secure button was hidden / not yet created)
+    --    while secure button was hidden / not yet created / bound to another unit)
     if btn and btn:IsShown() then
+        btn._tipPrimary   = nil
+        btn._tipSecondary = nil
+        btn._tipNote      = nil
         if inCombat then
-            btn:SetAlpha(0)
+            if btn._lastAlpha ~= 0 then
+                btn:SetAlpha(0)
+                btn._lastAlpha = 0
+            end
         else
             btn:Hide()
         end
     end
 
+    local useSlot = inCombat and NextFreeSlot(slotIndex, occupiedSlots) or slotIndex
+    if occupiedSlots then
+        occupiedSlots[useSlot] = true
+    end
+
     fb = GetOrCreateFallback(ov, def)
-    PositionSideWidget(fb, ov.frame, ov.isPlayerFrame, slotIndex)
+    PositionSideWidget(fb, ov.frame, ov.isPlayerFrame, useSlot)
     ApplyVisualState(fb, def, iconTex, alpha, expiring, rem)
     if not fb:IsShown() then fb:Show() end
+    return useSlot + 1
 end
 
 -- ─── Frame Overlay Refresh ───────────────────────────────────────────────────
@@ -322,7 +432,7 @@ end
 function ns.HasVisibleCompactPlayerFrame()
     for frame in pairs(trackedFrames) do
         local ov = overlays[frame]
-        if ov and not ov.isPlayerFrame and frame.IsVisible and frame:IsVisible() then
+        if ov and not ov.isPlayerFrame and not IsForbiddenFrame(frame) and frame.IsVisible and frame:IsVisible() then
             local unit = ns.GetFrameUnit(frame, false)
             if unit and UnitExists and UnitExists(unit) and UnitIsUnit and UnitIsUnit(unit, "player") then
                 return true
@@ -333,6 +443,7 @@ function ns.HasVisibleCompactPlayerFrame()
 end
 
 function ns.UpdateFrameOverlay(frame)
+    if IsForbiddenFrame(frame) then return end
     local ov = overlays[frame]
     if not ov then return end
 
@@ -350,7 +461,18 @@ function ns.UpdateFrameOverlay(frame)
     end
 
     local unit = ns.GetFrameUnit(frame, ov.isPlayerFrame)
-    if not unit or not ns.UnitIsAliveFriendly(unit) then
+    if not unit then
+        HideOverlay(ov)
+        return
+    end
+
+    if UnitExists and UnitExists(unit) and UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit) then
+        ns.MarkUnitDeadInCache(unit)
+        HideOverlay(ov)
+        return
+    end
+
+    if not ns.UnitIsAliveFriendly(unit) then
         HideOverlay(ov)
         return
     end
@@ -359,7 +481,6 @@ function ns.UpdateFrameOverlay(frame)
     local warnSec = db.warnSeconds or 0
     local oorAlpha = db.outOfRangeAlpha or 0.45
 
-    -- Check eligibility first before scanning auras (skip scan if no buffs apply)
     local eligibleAny = false
     for i = 1, #activeBuffs do
         if ns.UnitIsEligibleForBuff(unit, activeBuffs[i]) then
@@ -370,6 +491,19 @@ function ns.UpdateFrameOverlay(frame)
     if not eligibleAny then
         HideOverlay(ov)
         return
+    end
+
+    -- In combat, reserve every slot already occupied by any shown secure button
+    -- (including alpha=0 or previous-unit buttons) so fallbacks never collide!
+    local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
+    local occupiedSlots = nil
+    if inCombat then
+        occupiedSlots = {}
+        for _, btn in pairs(ov.buttons) do
+            if btn:IsShown() and btn._slotIndex ~= nil then
+                occupiedSlots[btn._slotIndex] = true
+            end
+        end
     end
 
     local scanned = ns.ScanUnit(unit)
@@ -396,13 +530,21 @@ function ns.UpdateFrameOverlay(frame)
         end
 
         if showThis then
-            local primarySpell, castIcon, secondarySpell = ns.GetActiveCastSpell(def, unit)
-            local inRange = ns.IsSpellInRangeSafe(primarySpell, unit)
-            local alpha = inRange and 1.0 or oorAlpha
-            RenderSlot(ov, def, slotIndex, unit, castIcon, alpha, expiring, rem, primarySpell, secondarySpell)
-            slotIndex = slotIndex + 1
-            shownAny = true
-            anyIconVisible = true
+            local primarySpell, castIcon, secondarySpell, primaryLabel, secondaryLabel, tipNote =
+                ns.GetActiveCastSpell(def, unit)
+            if primarySpell then
+                local inRange = ns.IsSpellInRangeSafe(primarySpell, unit)
+                local alpha = inRange and 1.0 or oorAlpha
+                slotIndex = RenderSlot(
+                    ov, def, slotIndex, occupiedSlots, unit,
+                    castIcon, alpha, expiring, rem,
+                    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote
+                )
+                shownAny = true
+                anyIconVisible = true
+            else
+                HideSlotPair(ov.buttons[def.id], ov.fallbacks[def.id])
+            end
         else
             HideSlotPair(ov.buttons[def.id], ov.fallbacks[def.id])
         end
@@ -416,30 +558,41 @@ end
 -- ─── Frame Discovery & Guarded Blizzard Hooks ────────────────────────────────
 
 function ns.DiscoverFrames()
-    if PlayerFrame then
+    if PlayerFrame and not IsForbiddenFrame(PlayerFrame) then
         ns.GetOrCreateOverlay(PlayerFrame, true)
     end
 
     for i = 1, 5 do
         local f = _G["CompactPartyFrameMember" .. i]
-        if f then ns.GetOrCreateOverlay(f, false) end
+        if f and not IsForbiddenFrame(f) then ns.GetOrCreateOverlay(f, false) end
     end
     for i = 1, 40 do
         local f = _G["CompactRaidFrame" .. i]
-        if f then ns.GetOrCreateOverlay(f, false) end
+        if f and not IsForbiddenFrame(f) then ns.GetOrCreateOverlay(f, false) end
     end
     for g = 1, 8 do
         for m = 1, 5 do
             local f = _G["CompactRaidGroup" .. g .. "Member" .. m]
-            if f then ns.GetOrCreateOverlay(f, false) end
+            if f and not IsForbiddenFrame(f) then ns.GetOrCreateOverlay(f, false) end
         end
     end
     for i = 1, 4 do
         local f = _G["PartyMemberFrame" .. i]
-        if f then ns.GetOrCreateOverlay(f, false) end
+        if f and not IsForbiddenFrame(f) then ns.GetOrCreateOverlay(f, false) end
         if PartyFrame and PartyFrame["MemberFrame" .. i] then
-            ns.GetOrCreateOverlay(PartyFrame["MemberFrame" .. i], false)
+            local mf = PartyFrame["MemberFrame" .. i]
+            if not IsForbiddenFrame(mf) then ns.GetOrCreateOverlay(mf, false) end
         end
+    end
+
+    if PartyFrame and PartyFrame.PartyMemberFramePool and PartyFrame.PartyMemberFramePool.EnumerateActive then
+        pcall(function()
+            for f in PartyFrame.PartyMemberFramePool:EnumerateActive() do
+                if not IsForbiddenFrame(f) and ns.IsSupportedRaidOrPartyFrame(f) then
+                    ns.GetOrCreateOverlay(f, false)
+                end
+            end
+        end)
     end
 end
 
@@ -450,7 +603,7 @@ function ns.InstallCompactFrameHooks()
 
     if type(_G.CompactUnitFrame_SetUnit) == "function" then
         pcall(hooksecurefunc, "CompactUnitFrame_SetUnit", function(frame)
-            if not ns.isSupportedClass then return end
+            if not ns.isSupportedClass or IsForbiddenFrame(frame) then return end
             if ns.IsSupportedRaidOrPartyFrame(frame) then
                 ns.GetOrCreateOverlay(frame, false)
                 if ns.ScheduleRefresh then
@@ -462,12 +615,16 @@ function ns.InstallCompactFrameHooks()
 
     if type(_G.CompactUnitFrame_UpdateAll) == "function" then
         pcall(hooksecurefunc, "CompactUnitFrame_UpdateAll", function(frame)
-            if not ns.isSupportedClass then return end
-            if overlays[frame] then
-                ns.UpdateFrameOverlay(frame)
-            elseif ns.IsSupportedRaidOrPartyFrame(frame) then
+            if not ns.isSupportedClass or IsForbiddenFrame(frame) then return end
+            if not overlays[frame] then
+                if not ns.IsSupportedRaidOrPartyFrame(frame) then return end
                 ns.GetOrCreateOverlay(frame, false)
-                ns.UpdateFrameOverlay(frame)
+            end
+            local unit = ns.GetFrameUnit(frame, false)
+            if unit and ns.ScheduleUnitRefresh then
+                ns.ScheduleUnitRefresh(unit)
+            elseif ns.ScheduleRefresh then
+                ns.ScheduleRefresh()
             end
         end)
     end
@@ -523,7 +680,7 @@ function ns.PrintDebug()
 
     for frame in pairs(trackedFrames) do
         local ov = overlays[frame]
-        if ov and frame.IsVisible and frame:IsVisible() then
+        if ov and not IsForbiddenFrame(frame) and frame.IsVisible and frame:IsVisible() then
             local fname = (frame.GetName and frame:GetName()) or "anon"
             local unit = ns.GetFrameUnit(frame, ov.isPlayerFrame)
             local parts = {}
@@ -531,9 +688,10 @@ function ns.PrintDebug()
                 local def = ns.activeBuffs[i]
                 local b = ov.buttons[def.id]
                 local fb = ov.fallbacks[def.id]
-                local bStr = b and string.format("btn(shown=%s,a=%.2f,u=%s,s1=%s,s2=%s)",
-                    tostring(b:IsShown()), b:GetAlpha(), tostring(b._unit), tostring(b._spell1), tostring(b._spell2)) or "btn(nil)"
-                local fbStr = fb and ("fb(shown=" .. tostring(fb:IsShown()) .. ")") or "fb(nil)"
+                local bStr = b and string.format("btn(shown=%s,a=%.2f,slot=%s,u=%s,s1=%s,s2=%s)",
+                    tostring(b:IsShown()), b:GetAlpha(), tostring(b._slotIndex),
+                    tostring(b._boundUnit), tostring(b._boundSpell1), tostring(b._spell2)) or "btn(nil)"
+                local fbStr = fb and ("fb(shown=" .. tostring(fb:IsShown()) .. ",slot=" .. tostring(fb._lSlot) .. ")") or "fb(nil)"
                 parts[#parts + 1] = def.id .. "[" .. bStr .. "," .. fbStr .. "]"
             end
             if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then

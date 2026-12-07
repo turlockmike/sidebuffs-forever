@@ -64,7 +64,6 @@ function ns.RefreshAll()
 
     ns.inRefreshPass = true
     ns.BeginAuraPass()
-    ns.DiscoverFrames()
     ns.SetAnyIconVisible(false)
 
     local tracked = ns.GetTrackedFrames()
@@ -161,6 +160,7 @@ ns.SafeRegisterEvents(evtFrame,
     "PLAYER_LOGIN",
     "PLAYER_ENTERING_WORLD",
     "UNIT_AURA",
+    "UNIT_LEVEL",
     "GROUP_ROSTER_UPDATE",
     "RAID_ROSTER_UPDATE",
     "PLAYER_ROLES_ASSIGNED",
@@ -168,6 +168,8 @@ ns.SafeRegisterEvents(evtFrame,
     "SPELLS_CHANGED",
     "PLAYER_TALENT_UPDATE",
     "ACTIVE_TALENT_GROUP_CHANGED",
+    "BAG_UPDATE_DELAYED",
+    "BAG_UPDATE",
     "PLAYER_REGEN_ENABLED",
     "PLAYER_REGEN_DISABLED",
     "UNIT_CONNECTION",
@@ -203,15 +205,26 @@ evtFrame:SetScript("OnEvent", function(_, event, arg1)
 
     if not ns.isSupportedClass then return end
 
-    if event == "UNIT_AURA" or event == "UNIT_CONNECTION" or event == "UNIT_FLAGS" then
+    if event == "UNIT_AURA" or event == "UNIT_CONNECTION" or event == "UNIT_LEVEL" then
         if ns.IsValidUnitToken(arg1) then
             ns.ScheduleUnitRefresh(arg1)
         end
-    elseif event == "GROUP_ROSTER_UPDATE"
-        or event == "RAID_ROSTER_UPDATE"
-        or event == "PLAYER_ROLES_ASSIGNED"
-        or event == "ROLE_CHANGED_INFORM"
-    then
+    elseif event == "UNIT_FLAGS" then
+        if ns.IsValidUnitToken(arg1) then
+            if UnitIsDeadOrGhost and UnitIsDeadOrGhost(arg1) then
+                ns.MarkUnitDeadInCache(arg1)
+            end
+            ns.ScheduleUnitRefresh(arg1)
+        end
+    elseif event == "BAG_UPDATE_DELAYED" or event == "BAG_UPDATE" then
+        if ns.ClassHasGroupBuff() and ((IsInRaid and IsInRaid()) or ns.IsAnyIconVisible()) then
+            ns.ScheduleRefresh()
+        end
+    elseif event == "GROUP_ROSTER_UPDATE" or event == "RAID_ROSTER_UPDATE" then
+        ns.ForgetRoster()
+        ns.DiscoverFrames()
+        ns.ScheduleRefresh()
+    elseif event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM" then
         ns.ForgetRoster()
         ns.ScheduleRefresh()
     elseif event == "SPELLS_CHANGED"
@@ -222,9 +235,15 @@ evtFrame:SetScript("OnEvent", function(_, event, arg1)
         ns.ScheduleRefresh()
     elseif event == "PLAYER_REGEN_DISABLED" then
         ns.UpdateTickerState()
-    elseif event == "PLAYER_ENTERING_WORLD"
-        or event == "PLAYER_REGEN_ENABLED"
-        or event == "PLAYER_DEAD"
+    elseif event == "PLAYER_DEAD" then
+        ns.MarkUnitDeadInCache("player")
+        ns.ForgetRoster()
+        ns.ScheduleRefresh()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        ns.ForgetRoster()
+        ns.DiscoverFrames()
+        ns.ScheduleRefresh()
+    elseif event == "PLAYER_REGEN_ENABLED"
         or event == "PLAYER_ALIVE"
         or event == "PLAYER_UNGHOST"
     then

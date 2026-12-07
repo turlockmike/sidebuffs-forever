@@ -1,7 +1,7 @@
 -- ============================================================================
 -- SideBuffs - AuraEngine.lua
--- Single-pass secret-safe aura scanner with GUID-keyed combat secrecy cache
--- and per-refresh-pass unit memoization.
+-- Single-pass secret-safe aura scanner with GUID-keyed combat secrecy cache,
+-- death invalidation, and per-refresh-pass unit memoization.
 -- ============================================================================
 
 local _, ns = ...
@@ -10,12 +10,18 @@ local max  = math.max
 local huge = math.huge
 
 -- All C_UnitAuras reads AND field accesses / comparisons run inside pcall so
--- WoW Forever 1.60.1 secret values never throw unhandled Lua errors.
+-- WoW Forever 1.60.1 secret values never throw unhandled Lua errors or escape.
 local function tryMatchAura(getter, names, ...)
     local aura = getter(...)
+    if issecretvalue and issecretvalue(aura) then
+        error("secret aura")
+    end
     if not aura then return "EMPTY" end
 
     local nm = aura.name
+    if issecretvalue and issecretvalue(nm) then
+        error("secret aura.name")
+    end
     local matched = nil
     for i = 1, #names do
         local candidate = names[i]
@@ -27,12 +33,22 @@ local function tryMatchAura(getter, names, ...)
     if not matched then return "MISS" end
 
     local exp = aura.expirationTime
+    if issecretvalue and issecretvalue(exp) then
+        error("secret aura.expirationTime")
+    end
     if exp == nil then exp = 0 end
+    if type(exp) ~= "number" or exp ~= exp then
+        error("invalid expirationTime")
+    end
+
     local rem
     if exp == 0 then
         rem = huge
     else
         rem = max(0, exp - GetTime())
+        if type(rem) ~= "number" or rem ~= rem then
+            error("invalid remaining time")
+        end
     end
     return "HIT", rem, exp, matched
 end
@@ -98,6 +114,34 @@ function ns.GetAuraCacheSize()
     return auraCacheCount
 end
 
+-- Marks all tracked buffs as absent for a dead unit so a mid-combat Battle-Rez
+-- immediately surfaces missing buffs even while C_UnitAuras is secret.
+function ns.MarkUnitDeadInCache(unit)
+    if not unit then return end
+    local guid = ns.SafeUnitGUID(unit)
+    if not guid then return end
+
+    local now = GetTime()
+    local cache = auraCache[guid]
+    if not cache then
+        cache = { _seen = now }
+        auraCache[guid] = cache
+        auraCacheCount = auraCacheCount + 1
+    else
+        cache._seen = now
+    end
+
+    local activeBuffs = ns.activeBuffs
+    for i = 1, #activeBuffs do
+        cache[activeBuffs[i].id] = false
+    end
+
+    if inPass then
+        passMemoByUnit[unit] = nil
+        passMemoByGuid[guid] = nil
+    end
+end
+
 function ns.BeginAuraPass()
     inPass = true
     ns.Wipe(passMemoByUnit)
@@ -133,11 +177,13 @@ function ns.ScanUnit(unit)
     end
 
     local wanted = {}
+    local wantedById = {}
     local activeBuffs = ns.activeBuffs
     for i = 1, #activeBuffs do
         local def = activeBuffs[i]
         if ns.IsBuffEnabled(def) and ns.HasKnowableBuff(def) then
             wanted[#wanted + 1] = def
+            wantedById[def.id] = true
         end
     end
 
@@ -198,7 +244,7 @@ function ns.ScanUnit(unit)
                 sawAny = true
                 if st == "HIT" and matched then
                     local bid = nameToId[matched]
-                    if bid and not hits[bid] then
+                    if bid and wantedById[bid] and not hits[bid] then
                         hits[bid] = { rem = rem, exp = exp }
                         hitCount = hitCount + 1
                     end
