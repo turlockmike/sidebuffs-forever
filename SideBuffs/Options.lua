@@ -1,0 +1,487 @@
+-- ============================================================================
+-- SideBuffs - Options.lua
+-- Guarded Retail/Forever Settings panel (self-drawn controls) & slash commands
+-- ============================================================================
+
+local _, ns = ...
+
+local floor = math.floor
+
+local optionsPanel = nil
+local optionsCategoryID = nil
+local syncControls = {}
+
+-- ─── Self-Drawn Controls (No Legacy Classic Templates) ───────────────────────
+
+local function CreateSelfDrawnCheckbox(parent, labelText, x, y, getValue, setValue)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(240, 22)
+    btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    btn:EnableMouse(true)
+
+    local box = btn:CreateTexture(nil, "BACKGROUND")
+    box:SetSize(16, 16)
+    box:SetPoint("LEFT", btn, "LEFT", 0, 0)
+    box:SetColorTexture(0.12, 0.12, 0.16, 0.95)
+
+    local check = btn:CreateTexture(nil, "ARTWORK")
+    check:SetSize(10, 10)
+    check:SetPoint("CENTER", box, "CENTER", 0, 0)
+    check:SetColorTexture(1.0, 0.55, 0.10, 1.0)
+
+    local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    label:SetText(labelText)
+
+    local function Sync()
+        if getValue() then
+            check:Show()
+        else
+            check:Hide()
+        end
+    end
+
+    btn:SetScript("OnClick", function()
+        setValue(not getValue())
+        Sync()
+        if ns.RefreshAll then ns.RefreshAll() end
+    end)
+
+    Sync()
+    syncControls[#syncControls + 1] = Sync
+    return btn
+end
+
+local function CreateSmallActionButton(parent, text, width, x, y, onClick)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(width, 22)
+    btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    btn:EnableMouse(true)
+
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(btn)
+    bg:SetColorTexture(0.18, 0.18, 0.24, 0.95)
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints(btn)
+    hl:SetColorTexture(1.0, 0.65, 0.2, 0.25)
+
+    local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    fs:SetText(text)
+    btn.label = fs
+
+    btn:SetScript("OnClick", onClick)
+    return btn
+end
+
+local function CreateStepperRow(parent, titleText, x, y, getValueText, onMinus, onPlus)
+    local title = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 3)
+    title:SetText(titleText)
+
+    local minusBtn = CreateSmallActionButton(parent, "-", 24, x + 170, y, function()
+        onMinus()
+        if ns.SyncOptionsPanel then ns.SyncOptionsPanel() end
+        if ns.RefreshAll then ns.RefreshAll() end
+    end)
+
+    local valText = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    valText:SetPoint("LEFT", minusBtn, "RIGHT", 8, 0)
+    valText:SetWidth(60)
+    valText:SetText(getValueText())
+
+    CreateSmallActionButton(parent, "+", 24, x + 266, y, function()
+        onPlus()
+        if ns.SyncOptionsPanel then ns.SyncOptionsPanel() end
+        if ns.RefreshAll then ns.RefreshAll() end
+    end)
+
+    local function Sync()
+        valText:SetText(getValueText())
+    end
+    syncControls[#syncControls + 1] = Sync
+end
+
+function ns.SyncOptionsPanel()
+    for i = 1, #syncControls do
+        syncControls[i]()
+    end
+end
+
+local THORNS_CYCLE = { "default", "tanks", "self", "everyone", "off" }
+
+local function NextThornsMode(cur)
+    for i = 1, #THORNS_CYCLE do
+        if THORNS_CYCLE[i] == cur then
+            return THORNS_CYCLE[(i % #THORNS_CYCLE) + 1]
+        end
+    end
+    return "default"
+end
+
+function ns.RegisterOptionsPanel()
+    if optionsPanel then return end
+    if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory) then
+        return
+    end
+    if not CreateFrame then return end
+
+    local ok = pcall(function()
+        local panel = CreateFrame("Frame", "SideBuffsOptionsPanel", UIParent)
+        panel.name = "SideBuffs"
+        ns.Wipe(syncControls)
+
+        local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        header:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -16)
+        header:SetText("|cffff7c0aSideBuffs|r  |cffaaaaaa" .. ns.VERSION .. "|r")
+
+        local sub = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sub:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
+        sub:SetText("Clickable missing-buff icons beside raid, party, and player frames. Slash: /sb or /sidebuffs")
+
+        local y = -60
+
+        CreateSelfDrawnCheckbox(panel, "Enable SideBuffs", 16, y,
+            function() return ns.db and ns.db.enabled end,
+            function(v) ns.EnsureDB().enabled = v end
+        )
+        y = y - 28
+
+        CreateSelfDrawnCheckbox(panel, "Click-to-Cast Secure Buttons", 16, y,
+            function() return ns.db and ns.db.clickToCast end,
+            function(v) ns.EnsureDB().clickToCast = v end
+        )
+        y = y - 28
+
+        CreateSelfDrawnCheckbox(panel, "Show Beside Solo PlayerFrame", 16, y,
+            function() return ns.db and ns.db.showOnPlayer end,
+            function(v) ns.EnsureDB().showOnPlayer = v end
+        )
+        y = y - 34
+
+        -- Side toggle button
+        local sideBtn = CreateSmallActionButton(panel, "Side: right", 130, 16, y, function()
+            local db = ns.EnsureDB()
+            db.side = (db.side == "right") and "left" or "right"
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+        end)
+        syncControls[#syncControls + 1] = function()
+            local db = ns.db or ns.DEFAULTS
+            sideBtn.label:SetText("Side: " .. tostring(db.side))
+        end
+        syncControls[#syncControls]()
+        y = y - 34
+
+        -- Steppers
+        CreateStepperRow(panel, "Icon Size (px)", 16, y,
+            function() return tostring((ns.db or ns.DEFAULTS).iconSize) end,
+            function()
+                local db = ns.EnsureDB()
+                db.iconSize = ns.Clamp(db.iconSize - 2, 12, 36)
+            end,
+            function()
+                local db = ns.EnsureDB()
+                db.iconSize = ns.Clamp(db.iconSize + 2, 12, 36)
+            end
+        )
+        y = y - 30
+
+        CreateStepperRow(panel, "Raid Group Min Missing", 16, y,
+            function() return tostring((ns.db or ns.DEFAULTS).groupMinMissing) end,
+            function()
+                local db = ns.EnsureDB()
+                db.groupMinMissing = ns.Clamp(db.groupMinMissing - 1, 1, 5)
+            end,
+            function()
+                local db = ns.EnsureDB()
+                db.groupMinMissing = ns.Clamp(db.groupMinMissing + 1, 1, 5)
+            end
+        )
+        y = y - 30
+
+        CreateStepperRow(panel, "Expiry Warning (sec)", 16, y,
+            function() return tostring((ns.db or ns.DEFAULTS).warnSeconds) .. "s" end,
+            function()
+                local db = ns.EnsureDB()
+                db.warnSeconds = ns.Clamp(db.warnSeconds - 30, 0, 1800)
+            end,
+            function()
+                local db = ns.EnsureDB()
+                db.warnSeconds = ns.Clamp(db.warnSeconds + 30, 0, 1800)
+            end
+        )
+        y = y - 38
+
+        -- Per-class buffs
+        local buffHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        buffHeader:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, y)
+        buffHeader:SetText("Tracked Buffs (" .. tostring(ns.playerClass or "None") .. ")")
+        y = y - 24
+
+        for i = 1, #ns.activeBuffs do
+            local def = ns.activeBuffs[i]
+            CreateSelfDrawnCheckbox(panel, def.label, 24, y,
+                function() return ns.IsBuffEnabled(def) end,
+                function(v)
+                    local db = ns.EnsureDB()
+                    db.buffs[def.id] = v
+                end
+            )
+            y = y - 26
+        end
+
+        if ns.playerClass == "DRUID" then
+            y = y - 8
+            local thornsBtn = CreateSmallActionButton(panel, "Thorns: default", 190, 24, y, function()
+                local db = ns.EnsureDB()
+                db.thornsMode = NextThornsMode(db.thornsMode)
+                if ns.ForgetRoster then ns.ForgetRoster() end
+                ns.SyncOptionsPanel()
+                if ns.RefreshAll then ns.RefreshAll() end
+            end)
+            syncControls[#syncControls + 1] = function()
+                local db = ns.db or ns.DEFAULTS
+                thornsBtn.label:SetText("Thorns: " .. tostring(db.thornsMode))
+            end
+            syncControls[#syncControls]()
+            y = y - 34
+        end
+
+        y = y - 10
+        CreateSmallActionButton(panel, "Reset Defaults", 130, 16, y, function()
+            ns.ResetDB()
+            if ns.ForgetRoster then ns.ForgetRoster() end
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Settings reset to defaults.")
+        end)
+
+        panel:SetScript("OnShow", function()
+            ns.SyncOptionsPanel()
+        end)
+
+        local category = Settings.RegisterCanvasLayoutCategory(panel, "SideBuffs")
+        Settings.RegisterAddOnCategory(category)
+        optionsPanel = panel
+        optionsCategoryID = category and category.GetID and category:GetID() or category
+    end)
+
+    if not ok then
+        optionsPanel = nil
+        optionsCategoryID = nil
+    end
+end
+
+function ns.OpenOptionsPanel()
+    if optionsCategoryID and Settings and Settings.OpenToCategory then
+        local ok = pcall(Settings.OpenToCategory, optionsCategoryID)
+        if ok then return true end
+    end
+    ns.Say("Options panel unavailable; use |cffffffff/sb help|r for slash commands.")
+    return false
+end
+
+-- ─── Slash Commands (/sb and /sidebuffs) ─────────────────────────────────────
+
+local function PrintStatus()
+    local db = ns.EnsureDB()
+    local buffParts = {}
+    for i = 1, #ns.activeBuffs do
+        local def = ns.activeBuffs[i]
+        local enabled = ns.IsBuffEnabled(def)
+        buffParts[#buffParts + 1] = def.id .. "=" .. (enabled and "ON" or "OFF")
+    end
+
+    local extra = ""
+    if ns.playerClass == "DRUID" then
+        extra = " | Thorns: " .. tostring(db.thornsMode) .. " (eff: " .. tostring(ns.EffectiveThornsMode()) .. ")"
+    end
+
+    ns.Say(string.format(
+        "Status: %s | Buffs: %s%s | GroupMin: %d | Click: %s | Side: %s (%d,%d) | Size: %d | Warn: %ds",
+        db.enabled and "|cff55ff55ON|r" or "|cffff5555OFF|r",
+        table.concat(buffParts, ", "),
+        extra,
+        db.groupMinMissing,
+        db.clickToCast and "ON" or "OFF",
+        db.side,
+        db.offsetX,
+        db.offsetY,
+        db.iconSize,
+        db.warnSeconds
+    ))
+end
+
+local function PrintHelp()
+    ns.Say("Commands (|cffffffff/sb|r or |cffffffff/sidebuffs|r):")
+    if not (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage) then return end
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb|r                          show current status")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb config | options|r          open Blizzard Settings panel")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb on | off|r                  enable/disable icons")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb side left | right|r         place icons on left or right side")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb offset <x> <y>|r            horizontal gap (x) and vertical nudge (y)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb size <12-36>|r              icon size in pixels (default 20)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb groupmin <1-5>|r            raid: min missing in subgroup for group buff")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb buff <id> on | off|r        toggle a tracked buff for your class")
+    if ns.playerClass == "DRUID" then
+        DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb thorns <mode>|r             default | tanks | self | everyone | off")
+    end
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb click on | off|r            toggle click-to-cast")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb player on | off|r           toggle solo PlayerFrame icon")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb warn <0-1800>|r             also warn when <= N sec left (0 = missing only)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb debug|r                     print live button state")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb reset|r                     reset all settings to defaults")
+end
+
+local function ValidBuffIdList()
+    local ids = {}
+    for i = 1, #ns.activeBuffs do
+        ids[#ids + 1] = ns.activeBuffs[i].id
+    end
+    return table.concat(ids, ", ")
+end
+
+function ns.HandleSlashCommand(msg)
+    if not ns.isSupportedClass then
+        ns.Say("SideBuffs supports Druids, Mages, and Priests. Currently inactive on this class.")
+        return
+    end
+
+    local db = ns.EnsureDB()
+    local input = ns.Trim(msg or "")
+    if input == "" then
+        PrintStatus()
+        return
+    end
+
+    local cmd, a1, a2 = input:match("^(%S+)%s*(%S*)%s*(%S*)$")
+    cmd = (cmd or ""):lower()
+    a1  = (a1  or ""):lower()
+    a2  = (a2  or ""):lower()
+
+    if cmd == "help" then
+        PrintHelp()
+    elseif cmd == "config" or cmd == "options" then
+        ns.OpenOptionsPanel()
+    elseif cmd == "debug" then
+        ns.PrintDebug()
+    elseif cmd == "on" then
+        db.enabled = true
+        ns.SyncOptionsPanel()
+        if ns.RefreshAll then ns.RefreshAll() end
+        ns.Say("Enabled.")
+    elseif cmd == "off" then
+        db.enabled = false
+        ns.SyncOptionsPanel()
+        if ns.RefreshAll then ns.RefreshAll() end
+        ns.Say("Disabled.")
+    elseif cmd == "side" then
+        if ns.VALID_SIDES[a1] then
+            db.side = a1
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Icon side set to |cffffffff" .. a1 .. "|r.")
+        else
+            ns.Say("Usage: /sb side left|right")
+        end
+    elseif cmd == "offset" then
+        local x, y = tonumber(a1), tonumber(a2)
+        if x and y then
+            db.offsetX = x
+            db.offsetY = y
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say(string.format("Offset set to (%d, %d).", x, y))
+        else
+            ns.Say("Usage: /sb offset <x> <y>")
+        end
+    elseif cmd == "size" then
+        local n = tonumber(a1)
+        if n and n >= 12 and n <= 36 then
+            db.iconSize = floor(n + 0.5)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Icon size set to " .. db.iconSize .. "px.")
+        else
+            ns.Say("Usage: /sb size <12-36>")
+        end
+    elseif cmd == "groupmin" then
+        local n = tonumber(a1)
+        if n and n >= 1 and n <= 5 then
+            db.groupMinMissing = floor(n + 0.5)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Raid group-buff threshold set to " .. db.groupMinMissing .. " missing in subgroup.")
+        else
+            ns.Say("Usage: /sb groupmin <1-5>")
+        end
+    elseif cmd == "buff" then
+        local def = ns.activeBuffById[a1]
+        if def and (a2 == "on" or a2 == "off") then
+            db.buffs[def.id] = (a2 == "on")
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say(def.label .. ": " .. (db.buffs[def.id] and "ON" or "OFF"))
+        else
+            ns.Say("Usage: /sb buff <" .. ValidBuffIdList() .. "> on|off")
+        end
+    elseif cmd == "thorns" then
+        if ns.playerClass ~= "DRUID" then
+            ns.Say("Thorns mode is only used by Druids.")
+            return
+        end
+        if ns.VALID_THORNS_MODES[a1] then
+            db.thornsMode = a1
+            if ns.ForgetRoster then ns.ForgetRoster() end
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Thorns mode set to |cffffffff" .. a1 .. "|r (effective now: " .. ns.EffectiveThornsMode() .. ").")
+        else
+            ns.Say("Usage: /sb thorns default|tanks|self|everyone|off")
+        end
+    elseif cmd == "click" then
+        if a1 == "on" or a1 == "off" then
+            db.clickToCast = (a1 == "on")
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Click-to-cast: " .. (db.clickToCast and "ON" or "OFF"))
+        else
+            ns.Say("Usage: /sb click on|off")
+        end
+    elseif cmd == "player" then
+        if a1 == "on" or a1 == "off" then
+            db.showOnPlayer = (a1 == "on")
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Solo PlayerFrame icon: " .. (db.showOnPlayer and "ON" or "OFF"))
+        else
+            ns.Say("Usage: /sb player on|off")
+        end
+    elseif cmd == "warn" then
+        local n = tonumber(a1)
+        if n and n >= 0 and n <= 1800 then
+            db.warnSeconds = floor(n + 0.5)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Expiry warning threshold set to " .. db.warnSeconds .. "s (0 = missing only).")
+        else
+            ns.Say("Usage: /sb warn <0-1800>")
+        end
+    elseif cmd == "reset" then
+        ns.ResetDB()
+        if ns.ForgetRoster then ns.ForgetRoster() end
+        ns.SyncOptionsPanel()
+        if ns.RefreshAll then ns.RefreshAll() end
+        ns.Say("Settings reset to defaults.")
+    else
+        PrintHelp()
+    end
+end
+
+SLASH_SIDEBUFFS1 = "/sb"
+SLASH_SIDEBUFFS2 = "/sidebuffs"
+if type(SlashCmdList) == "table" then
+    SlashCmdList["SIDEBUFFS"] = ns.HandleSlashCommand
+end

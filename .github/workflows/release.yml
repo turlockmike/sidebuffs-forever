@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Lua 5.1 and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1 zip curl jq
+
+      - name: Determine release version
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=SideBuffs-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp version into SideBuffs.toc
+        run: |
+          sed -i "s/^## Version:.*/## Version: ${{ steps.meta.outputs.version }}/" SideBuffs/SideBuffs.toc
+          grep "^## Version:" SideBuffs/SideBuffs.toc
+
+      - name: Verify packaging and unit tests
+        run: |
+          lua5.1 tools/check_packaging.lua
+          lua5.1 tools/test_sidebuffs.lua
+
+      - name: Extract changelog notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## " ver "($| )" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "Release ${VERSION}" > release_notes.md
+          fi
+          cat release_notes.md
+
+      - name: Package addon zip
+        run: |
+          cp LICENSE SideBuffs/LICENSE.txt
+          zip -r "${{ steps.meta.outputs.zip_name }}" SideBuffs -x "*/.*"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SideBuffs ${{ steps.meta.outputs.version }}"
+          body_path: release_notes.md
+          files: ${{ steps.meta.outputs.zip_name }}
+
+      - name: Upload to CurseForge
+        if: ${{ secrets.CF_API_TOKEN != '' && secrets.CF_PROJECT_ID != '' && vars.CF_GAME_VERSION_IDS != '' }}
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_PROJECT_ID: ${{ secrets.CF_PROJECT_ID }}
+          CF_GAME_VERSION_IDS: ${{ vars.CF_GAME_VERSION_IDS }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+        run: |
+          CHANGELOG_TEXT="$(cat release_notes.md)"
+          METADATA="$(jq -cn \
+            --arg cl "$CHANGELOG_TEXT" \
+            --arg name "SideBuffs ${RELEASE_VERSION}" \
+            --argjson gids "[${CF_GAME_VERSION_IDS}]" \
+            '{
+              changelog: $cl,
+              changelogType: "markdown",
+              displayName: $name,
+              gameVersions: $gids,
+              releaseType: "release"
+            }')"
+          curl -fsSL \
+            -H "X-Api-Token: ${CF_API_TOKEN}" \
+            --form-string "metadata=${METADATA}" \
+            -F "file=@${ZIP_NAME}" \
+            "https://wow.curseforge.com/api/projects/${CF_PROJECT_ID}/upload-file"
