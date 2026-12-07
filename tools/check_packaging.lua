@@ -62,6 +62,11 @@ if tocData then
     tocVersion = tocData:match("##%s*Version:%s*(%S+)")
     check(tocVersion ~= nil and parseSemver(tocVersion) ~= nil,
         "TOC Version is valid semver (got: " .. tostring(tocVersion) .. ")")
+    local expectedVersion = arg and arg[1] or nil
+    if expectedVersion then
+        check(tocVersion == expectedVersion,
+            "TOC Version matches expected " .. expectedVersion .. " (got: " .. tostring(tocVersion) .. ")")
+    end
 
     local sv = tocData:match("##%s*SavedVariablesPerCharacter:%s*(%S+)")
     check(sv == "SideBuffsDB", "TOC SavedVariablesPerCharacter is SideBuffsDB (got: " .. tostring(sv) .. ")")

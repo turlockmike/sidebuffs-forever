@@ -1,94 +1,249 @@
+# Automated Release Workflow for SideBuffs
+#
+# Two ways to release:
+#   1. One-click in GitHub Actions UI ("Run workflow"):
+#        Pick patch / minor / major (or an explicit version). Automatically
+#        bumps SideBuffs.toc, promotes `## Unreleased` in CHANGELOG.md (or
+#        generates notes from commits since the last tag), validates packaging
+#        & unit tests, commits + tags main, creates the GitHub Release, and
+#        uploads to CurseForge.
+#   2. Tag push (via `.\tools\release.ps1 patch` or `git tag vX.Y.Z && git push origin main vX.Y.Z`):
+#        Validates, builds SideBuffs-vX.Y.Z.zip, creates the GitHub Release,
+#        and uploads to CurseForge.
+#
+# Required GitHub repo settings for CurseForge auto-upload:
+#   Secret:   CF_API_TOKEN         - https://legacy.curseforge.com/account/api-tokens
+#   Variable: CF_PROJECT_ID        - numeric CurseForge project ID
+#   Variable: CF_GAME_VERSION_IDS  - comma-separated game version IDs (e.g. 17053)
+
 name: Release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver bump (ignored if explicit version is provided)"
+        type: choice
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+      version:
+        description: "Optional explicit version (e.g. 1.2.0) — overrides bump"
+        required: false
+        type: string
+      notes:
+        description: "Optional release notes (defaults to ## Unreleased in CHANGELOG.md, else git commits)"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
 
-      - name: Install Lua 5.1 and zip
+      - name: Install Lua 5.1
         run: |
-          sudo apt-get update
-          sudo apt-get install -y lua5.1 zip curl jq
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
 
-      - name: Determine release version
-        id: meta
+      - name: Compute next version, update TOC & CHANGELOG, commit and tag
+        id: bump
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "zip_name=SideBuffs-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          CURRENT=$(sed -n 's/^## Version:[[:space:]]*//p' SideBuffs/SideBuffs.toc | tr -d '\r')
+          if [ -n "$INPUT_VERSION" ]; then
+            NEXT="${INPUT_VERSION#v}"
+          else
+            IFS='.' read -r MAJ MIN PAT <<< "$CURRENT"
+            case "$INPUT_BUMP" in
+              major) NEXT="$((MAJ + 1)).0.0" ;;
+              minor) NEXT="${MAJ}.$((MIN + 1)).0" ;;
+              patch) NEXT="${MAJ}.${MIN}.$((PAT + 1))" ;;
+              *) echo "Unknown bump: $INPUT_BUMP" >&2; exit 1 ;;
+            esac
+          fi
+          if ! printf '%s' "$NEXT" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid semver version: $NEXT" >&2
+            exit 1
+          fi
+          TAG="v${NEXT}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; pick a newer version." >&2
+            exit 1
+          fi
 
-      - name: Stamp version into SideBuffs.toc
-        run: |
-          sed -i "s/^## Version:.*/## Version: ${{ steps.meta.outputs.version }}/" SideBuffs/SideBuffs.toc
-          grep "^## Version:" SideBuffs/SideBuffs.toc
+          TODAY=$(date -u +%Y-%m-%d)
+          sed -i "s/^## Version:.*/## Version: ${NEXT}/" SideBuffs/SideBuffs.toc
 
-      - name: Verify packaging and unit tests
-        run: |
-          lua5.1 tools/check_packaging.lua
+          python3 - "$NEXT" "$TODAY" << 'PY'
+          import os, re, subprocess, sys
+
+          ver, today = sys.argv[1], sys.argv[2]
+          custom_notes = os.environ.get("INPUT_NOTES", "").strip()
+
+          with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+              text = f.read()
+
+          # Extract optional ## Unreleased section
+          unrel_re = re.compile(r"(?ms)^##\s+Unreleased\s*\r?\n(.*?)(?=^##\s+|\Z)")
+          m = unrel_re.search(text)
+          unrel_body = m.group(1).strip() if m else ""
+          if m:
+              text = text[:m.start()] + text[m.end():]
+
+          if custom_notes:
+              body = custom_notes
+          elif unrel_body:
+              body = unrel_body
+          else:
+              prev_tag = subprocess.run(
+                  ["git", "describe", "--tags", "--abbrev=0"],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+              log = subprocess.run(
+                  ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s"],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              body = log or f"- Release {ver}."
+
+          # Escape any raw HTML-like tags outside inline backticks for CurseForge
+          def sanitize_line(line):
+              parts = line.split("`")
+              for i in range(0, len(parts), 2):
+                  parts[i] = re.sub(r"<([A-Za-z][^>]*)>", r"`<\1>`", parts[i])
+              return "`".join(parts)
+
+          body = "\n".join(sanitize_line(l) for l in body.splitlines())
+          section = f"## {ver} ({today})\n\n{body}\n\n"
+
+          first_sec = re.search(r"(?m)^##\s+", text)
+          if first_sec:
+              updated = text[:first_sec.start()] + section + text[first_sec.start():]
+          else:
+              updated = text.rstrip() + "\n\n" + section
+
+          with open("CHANGELOG.md", "w", encoding="utf-8", newline="\n") as f:
+              f.write(updated)
+          PY
+
+          lua5.1 tools/check_packaging.lua "$NEXT"
           lua5.1 tools/test_sidebuffs.lua
 
-      - name: Extract changelog notes
-        run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          awk -v ver="$VERSION" '
-            $0 ~ "^## " ver "($| )" { found=1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > release_notes.md
-          if [ ! -s release_notes.md ]; then
-            echo "Release ${VERSION}" > release_notes.md
-          fi
-          cat release_notes.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add SideBuffs/SideBuffs.toc CHANGELOG.md
+          git commit -m "Release ${TAG}"
+          git tag "$TAG"
+          git push origin main "$TAG"
 
-      - name: Package addon zip
-        run: |
-          cp LICENSE SideBuffs/LICENSE.txt
-          zip -r "${{ steps.meta.outputs.zip_name }}" SideBuffs -x "*/.*"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: [prepare]
+    if: ${{ always() && (github.event_name == 'push' || needs.prepare.result == 'success') }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && needs.prepare.outputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
         with:
-          name: "SideBuffs ${{ steps.meta.outputs.version }}"
-          body_path: release_notes.md
-          files: ${{ steps.meta.outputs.zip_name }}
+          ref: ${{ env.TAG }}
 
-      - name: Upload to CurseForge
+      - name: Build and validate zip
+        env:
+          CF_GAME_VERSION_IDS: ${{ vars.CF_GAME_VERSION_IDS }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          sed -i "s/^## Version:.*/## Version: ${VERSION}/" SideBuffs/SideBuffs.toc
+          grep -q "^## Version: ${VERSION}" SideBuffs/SideBuffs.toc
+
+          command -v lua5.1 >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1)
+          command -v zip >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zip)
+
+          lua5.1 tools/check_packaging.lua "$VERSION"
+          lua5.1 tools/test_sidebuffs.lua
+
+          cp LICENSE SideBuffs/LICENSE.txt
+          zip -r "SideBuffs-${TAG}.zip" SideBuffs -x "*/.*"
+
+          # GitHub Release notes: just this version's section (must be non-empty).
+          awk -v v="$VERSION" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "Missing CHANGELOG.md section for ${VERSION}" >&2; exit 1; }
+          cat notes.md
+
+          # CurseForge Changelog tab only shows the latest file's changelog, so send
+          # the full versioned CHANGELOG.md (stripping top heading & any Unreleased block).
+          awk '
+            NR==1 && /^# / { next }
+            /^##[[:space:]]+Unreleased/ { skip=1; next }
+            skip && /^##[[:space:]]+/ { skip=0 }
+            !skip { print }
+          ' CHANGELOG.md | sed '/./,$!d' > cf_changelog.md
+          [ -s cf_changelog.md ] || { echo "Empty cf_changelog.md" >&2; exit 1; }
+
+          # Pre-validate CurseForge JSON metadata before creating the GitHub Release.
+          if [ -n "$CF_GAME_VERSION_IDS" ]; then
+            GIDS_CLEAN="$(printf '%s' "$CF_GAME_VERSION_IDS" | tr -d '[] ')"
+            jq -n --rawfile changelog cf_changelog.md --arg name "SideBuffs ${TAG}" --arg ids "$GIDS_CLEAN" \
+              '{
+                changelog: $changelog,
+                changelogType: "markdown",
+                releaseType: "release",
+                displayName: $name,
+                gameVersions: ($ids | split(",") | map(tonumber))
+              }' > metadata.json
+            jq -e . metadata.json >/dev/null
+          fi
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "SideBuffs-${TAG}.zip" --clobber
+          else
+            gh release create "$TAG" "SideBuffs-${TAG}.zip" --title "SideBuffs ${TAG}" --notes-file notes.md
+          fi
+
+      - name: CurseForge upload
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_PROJECT_ID: ${{ vars.CF_PROJECT_ID || secrets.CF_PROJECT_ID }}
           CF_GAME_VERSION_IDS: ${{ vars.CF_GAME_VERSION_IDS }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
         run: |
+          set -euo pipefail
           if [ -z "${CF_API_TOKEN}" ] || [ -z "${CF_PROJECT_ID}" ] || [ -z "${CF_GAME_VERSION_IDS}" ]; then
-            echo "Skipping CurseForge upload (CF_API_TOKEN, CF_PROJECT_ID, or CF_GAME_VERSION_IDS not configured)."
+            echo "CurseForge settings not configured; skipping upload."
             exit 0
           fi
-          GIDS_CLEAN="$(printf '%s' "${CF_GAME_VERSION_IDS}" | tr -d '[] ')"
-          CHANGELOG_TEXT="$(cat release_notes.md)"
-          METADATA="$(jq -cn \
-            --arg cl "$CHANGELOG_TEXT" \
-            --arg name "SideBuffs ${RELEASE_VERSION}" \
-            --argjson gids "[${GIDS_CLEAN}]" \
-            '{
-              changelog: $cl,
-              changelogType: "markdown",
-              displayName: $name,
-              gameVersions: $gids,
-              releaseType: "release"
-            }')"
-          curl -fsSL \
+          # Use --form-string (NOT -F): curl -F parses semicolons in JSON as multipart directives.
+          METADATA="$(cat metadata.json)"
+          curl --fail-with-body -sS \
             -H "X-Api-Token: ${CF_API_TOKEN}" \
             --form-string "metadata=${METADATA}" \
-            -F "file=@${ZIP_NAME}" \
+            -F "file=@SideBuffs-${TAG}.zip" \
             "https://wow.curseforge.com/api/projects/${CF_PROJECT_ID}/upload-file"
