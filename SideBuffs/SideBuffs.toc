@@ -5,6 +5,7 @@
 ## Version: 1.0.0
 ## IconTexture: Interface\AddOns\SideBuffs\Icon.tga
 ## SavedVariablesPerCharacter: SideBuffsDB
+## X-Curse-Project-ID: 1857512
 
 Core.lua
 BuffDefs.lua
