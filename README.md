@@ -4,6 +4,12 @@ Clickable missing-buff icons anchored cleanly beside Blizzard raid, party, and p
 
 Built for **Druids**, **Mages**, and **Priests** with zero Blizzard frame taint, full WoW Forever 1.60.1 secret-value safety, and seamless combat fallback handoff.
 
+## Screenshots
+
+| Party & Raid Frames (Mark + Tank Thorns) | Solo Player Frame (Mark + Self Thorns) |
+| :---: | :---: |
+| ![Party & Raid Frames](media/party-raid-frames.png) | ![Solo Player Frame](media/solo-player-frame.png) |
+
 ## Features
 
 - **Side-Anchored Click-to-Cast Buttons**: Places crisp, color-bordered `SecureActionButtonTemplate` icons cleanly beside raid, party, and player frames (`right` or `left` side) — never covering health bars or tainting Blizzard unit frames.
