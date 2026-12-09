@@ -12,43 +12,61 @@ local refreshQueued = false
 local unitFlushQueued = false
 local dirtyUnits = {}
 local ticker = nil
+local tickerInterval = nil
 
--- ─── Dynamic 0.75s Ticker (Active Only When Needed) ──────────────────────────
+-- ─── Dynamic Dual-Rate Ticker (Active Only When Needed) ─────────────────────
 
-local function ShouldRunTicker()
+local function DesiredTickerInterval()
     if not ns.isSupportedClass or not ns.db or not ns.db.enabled then
-        return false
+        return nil
     end
     local inCombat = (InCombatLockdown and InCombatLockdown()) and true or false
-    local warnOn   = (ns.db.warnSeconds and ns.db.warnSeconds > 0) and true or false
-    return ns.IsAnyIconVisible() or warnOn or inCombat
+    if ns.IsAnyIconVisible() or inCombat then
+        return 0.75
+    end
+    local warnOn = ((ns.db.warnPercent and ns.db.warnPercent > 0)
+        or (ns.db.warnSeconds and ns.db.warnSeconds > 0)) and true or false
+    if warnOn then
+        return 2.0
+    end
+    return nil
 end
 
 function ns.IsTickerActive()
     return ticker ~= nil
 end
 
+function ns.GetTickerInterval()
+    return tickerInterval
+end
+
 function ns.UpdateTickerState()
-    if ShouldRunTicker() then
-        if not ticker and C_Timer and C_Timer.NewTicker then
-            ticker = C_Timer.NewTicker(0.75, function()
-                if not ShouldRunTicker() then
-                    if ticker and ticker.Cancel then
-                        ticker:Cancel()
-                    end
-                    ticker = nil
-                    return
+    local desired = DesiredTickerInterval()
+    if desired == tickerInterval then
+        return
+    end
+
+    if ticker then
+        if ticker.Cancel then
+            ticker:Cancel()
+        end
+        ticker = nil
+        tickerInterval = nil
+    end
+
+    if desired and C_Timer and C_Timer.NewTicker then
+        tickerInterval = desired
+        ticker = C_Timer.NewTicker(desired, function()
+            if DesiredTickerInterval() == nil then
+                if ticker and ticker.Cancel then
+                    ticker:Cancel()
                 end
-                ns.RefreshAll()
-            end)
-        end
-    else
-        if ticker then
-            if ticker.Cancel then
-                ticker:Cancel()
+                ticker = nil
+                tickerInterval = nil
+                return
             end
-            ticker = nil
-        end
+            ns.RefreshAll()
+        end)
     end
 end
 
@@ -64,6 +82,9 @@ function ns.RefreshAll()
 
     ns.inRefreshPass = true
     ns.BeginAuraPass()
+    if ns.UpdateLayoutModeCache then
+        ns.UpdateLayoutModeCache()
+    end
     ns.SetAnyIconVisible(false)
 
     local tracked = ns.GetTrackedFrames()
@@ -176,7 +197,8 @@ ns.SafeRegisterEvents(evtFrame,
     "UNIT_FLAGS",
     "PLAYER_DEAD",
     "PLAYER_ALIVE",
-    "PLAYER_UNGHOST"
+    "PLAYER_UNGHOST",
+    "CVAR_UPDATE"
 )
 
 evtFrame:SetScript("OnEvent", function(_, event, arg1)
@@ -243,6 +265,10 @@ evtFrame:SetScript("OnEvent", function(_, event, arg1)
         ns.ForgetRoster()
         ns.DiscoverFrames()
         ns.ScheduleRefresh()
+    elseif event == "CVAR_UPDATE" then
+        if arg1 == "ActionButtonUseKeyDown" and ns.RefreshClickRegistrations then
+            ns.RefreshClickRegistrations()
+        end
     elseif event == "PLAYER_REGEN_ENABLED"
         or event == "PLAYER_ALIVE"
         or event == "PLAYER_UNGHOST"

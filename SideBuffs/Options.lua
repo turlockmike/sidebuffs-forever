@@ -112,15 +112,31 @@ function ns.SyncOptionsPanel()
     end
 end
 
+local PLACEMENT_CYCLE = { "auto", "inside", "side" }
+local CORNER_CYCLE    = { "BOTTOMRIGHT", "BOTTOMLEFT", "TOPRIGHT" }
+
+local function NextInCycle(cycle, cur, fallback)
+    for i = 1, #cycle do
+        if cycle[i] == cur then
+            return cycle[(i % #cycle) + 1]
+        end
+    end
+    return fallback
+end
+
+local CORNER_ALIASES = {
+    br          = "BOTTOMRIGHT",
+    bottomright = "BOTTOMRIGHT",
+    bl          = "BOTTOMLEFT",
+    bottomleft  = "BOTTOMLEFT",
+    tr          = "TOPRIGHT",
+    topright    = "TOPRIGHT",
+}
+
 local THORNS_CYCLE = { "default", "tanks", "self", "everyone", "off" }
 
 local function NextThornsMode(cur)
-    for i = 1, #THORNS_CYCLE do
-        if THORNS_CYCLE[i] == cur then
-            return THORNS_CYCLE[(i % #THORNS_CYCLE) + 1]
-        end
-    end
-    return "default"
+    return NextInCycle(THORNS_CYCLE, cur, "default")
 end
 
 function ns.RegisterOptionsPanel()
@@ -163,8 +179,32 @@ function ns.RegisterOptionsPanel()
         )
         y = y - 34
 
-        -- Side toggle button
-        local sideBtn = CreateSmallActionButton(panel, "Side: right", 130, 16, y, function()
+        -- Placement, Inside Corner, and Side toggle buttons
+        local placementBtn = CreateSmallActionButton(panel, "Placement: auto", 140, 16, y, function()
+            local db = ns.EnsureDB()
+            db.placement = NextInCycle(PLACEMENT_CYCLE, db.placement, "auto")
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+        end)
+        syncControls[#syncControls + 1] = function()
+            local db = ns.db or ns.DEFAULTS
+            placementBtn.label:SetText("Placement: " .. tostring(db.placement))
+        end
+        syncControls[#syncControls]()
+
+        local cornerBtn = CreateSmallActionButton(panel, "Corner: BOTTOMRIGHT", 175, 166, y, function()
+            local db = ns.EnsureDB()
+            db.insideAnchor = NextInCycle(CORNER_CYCLE, db.insideAnchor, "BOTTOMRIGHT")
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+        end)
+        syncControls[#syncControls + 1] = function()
+            local db = ns.db or ns.DEFAULTS
+            cornerBtn.label:SetText("Corner: " .. tostring(db.insideAnchor))
+        end
+        syncControls[#syncControls]()
+
+        local sideBtn = CreateSmallActionButton(panel, "Side: right", 110, 351, y, function()
             local db = ns.EnsureDB()
             db.side = (db.side == "right") and "left" or "right"
             ns.SyncOptionsPanel()
@@ -178,7 +218,7 @@ function ns.RegisterOptionsPanel()
         y = y - 34
 
         -- Steppers
-        CreateStepperRow(panel, "Icon Size (px)", 16, y,
+        CreateStepperRow(panel, "Side Icon Size (px)", 16, y,
             function() return tostring((ns.db or ns.DEFAULTS).iconSize) end,
             function()
                 local db = ns.EnsureDB()
@@ -187,6 +227,19 @@ function ns.RegisterOptionsPanel()
             function()
                 local db = ns.EnsureDB()
                 db.iconSize = ns.Clamp(db.iconSize + 2, 12, 36)
+            end
+        )
+        y = y - 30
+
+        CreateStepperRow(panel, "Raid Inside Size (px)", 16, y,
+            function() return tostring((ns.db or ns.DEFAULTS).raidIconSize) end,
+            function()
+                local db = ns.EnsureDB()
+                db.raidIconSize = ns.Clamp(db.raidIconSize - 2, 10, 32)
+            end,
+            function()
+                local db = ns.EnsureDB()
+                db.raidIconSize = ns.Clamp(db.raidIconSize + 2, 10, 32)
             end
         )
         y = y - 30
@@ -200,6 +253,19 @@ function ns.RegisterOptionsPanel()
             function()
                 local db = ns.EnsureDB()
                 db.groupMinMissing = ns.Clamp(db.groupMinMissing + 1, 1, 5)
+            end
+        )
+        y = y - 30
+
+        CreateStepperRow(panel, "Expiry Warning (%)", 16, y,
+            function() return tostring((ns.db or ns.DEFAULTS).warnPercent) .. "%" end,
+            function()
+                local db = ns.EnsureDB()
+                db.warnPercent = ns.Clamp(db.warnPercent - 5, 0, 50)
+            end,
+            function()
+                local db = ns.EnsureDB()
+                db.warnPercent = ns.Clamp(db.warnPercent + 5, 0, 50)
             end
         )
         y = y - 30
@@ -314,18 +380,24 @@ local function PrintStatus()
     end
 
     ns.Say(string.format(
-        "Status: %s | Buffs: %s%s | GroupMin: %d | Click: %s | Side: %s (raid %d,%d / player %d,%d) | Size: %d | Warn: %ds",
+        "Status: %s | Buffs: %s%s | Placement: %s (%s, size %d, inset %d,%d) | Side: %s (size %d, raid %d,%d / player %d,%d) | GroupMin: %d | Click: %s | Warn: %d%% / %ds",
         db.enabled and "|cff55ff55ON|r" or "|cffff5555OFF|r",
         table.concat(buffParts, ", "),
         extra,
-        db.groupMinMissing,
-        db.clickToCast and "ON" or "OFF",
+        tostring(db.placement),
+        tostring(db.insideAnchor),
+        db.raidIconSize,
+        db.insideOffsetX,
+        db.insideOffsetY,
         db.side,
+        db.iconSize,
         db.offsetX,
         db.offsetY,
         db.playerOffsetX,
         db.playerOffsetY,
-        db.iconSize,
+        db.groupMinMissing,
+        db.clickToCast and "ON" or "OFF",
+        db.warnPercent,
         db.warnSeconds
     ))
 end
@@ -336,10 +408,14 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb|r                          show current status")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb config | options|r          open Blizzard Settings panel")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb on | off|r                  enable/disable icons")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb side left | right|r         place icons on left or right side")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb offset <x> <y>|r            raid/party frame gap (x) and vertical nudge (y) (-200..200)")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb playeroffset <x> <y>|r      solo PlayerFrame gap (x) and vertical nudge (y) (-200..200)")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb size <12-36>|r              icon size in pixels (default 20)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb placement auto|inside|side|r auto=inside raid, outside party/solo")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb corner br|bl|tr|r           inside-frame corner (BOTTOMRIGHT/BOTTOMLEFT/TOPRIGHT)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb raidsize <10-32>|r          inside-raid icon size in pixels (default 16)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb insideoffset <x> <y>|r      inside-frame corner inset (-200..200)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb side left | right|r         place outside icons on left or right side")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb offset <x> <y>|r            outside raid/party gap (x) and vertical nudge (y)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb playeroffset <x> <y>|r      solo PlayerFrame gap (x) and vertical nudge (y)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb size <12-36>|r              outside icon size in pixels (default 20)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb groupmin <1-5>|r            raid: min missing in subgroup for group buff")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb buff <id> on | off|r        toggle a tracked buff for your class")
     if ns.playerClass == "DRUID" then
@@ -347,7 +423,8 @@ local function PrintHelp()
     end
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb click on | off|r            toggle click-to-cast")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb player on | off|r           toggle solo PlayerFrame icon")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb warn <0-1800>|r             also warn when <= N sec left (0 = missing only)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb warnpct <0-50>|r           warn when <= N% duration left (default 10, 0 = off)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb warn <0-1800>|r             also warn when <= N sec left (or N%)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb debug|r                     print live button state")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb reset|r                     reset all settings to defaults")
 end
@@ -394,6 +471,46 @@ function ns.HandleSlashCommand(msg)
         ns.SyncOptionsPanel()
         if ns.RefreshAll then ns.RefreshAll() end
         ns.Say("Disabled.")
+    elseif cmd == "placement" or cmd == "mode" then
+        if ns.VALID_PLACEMENTS[a1] then
+            db.placement = a1
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Placement set to |cffffffff" .. a1 .. "|r." .. CombatNote())
+        else
+            ns.Say("Usage: /sb placement auto|inside|side")
+        end
+    elseif cmd == "corner" then
+        local anchor = CORNER_ALIASES[a1]
+        if anchor and ns.VALID_INSIDE_ANCHORS[anchor] then
+            db.insideAnchor = anchor
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Inside corner set to |cffffffff" .. anchor .. "|r." .. CombatNote())
+        else
+            ns.Say("Usage: /sb corner br|bl|tr (or bottomright|bottomleft|topright)")
+        end
+    elseif cmd == "raidsize" then
+        local n = tonumber(a1)
+        if ns.IsFiniteNumber(n) and n >= 10 and n <= 32 then
+            db.raidIconSize = floor(n + 0.5)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say("Raid inside icon size set to " .. db.raidIconSize .. "px." .. CombatNote())
+        else
+            ns.Say("Usage: /sb raidsize <10-32>")
+        end
+    elseif cmd == "insideoffset" then
+        local x, y = tonumber(a1), tonumber(a2)
+        if ns.IsFiniteNumber(x) and ns.IsFiniteNumber(y) then
+            db.insideOffsetX = ns.Clamp(ns.Round(x), -200, 200)
+            db.insideOffsetY = ns.Clamp(ns.Round(y), -200, 200)
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            ns.Say(string.format("Inside offset set to (%d, %d).%s", db.insideOffsetX, db.insideOffsetY, CombatNote()))
+        else
+            ns.Say("Usage: /sb insideoffset <x> <y> (-200..200)")
+        end
     elseif cmd == "side" then
         if ns.VALID_SIDES[a1] then
             db.side = a1
@@ -487,15 +604,38 @@ function ns.HandleSlashCommand(msg)
         else
             ns.Say("Usage: /sb player on|off")
         end
-    elseif cmd == "warn" then
-        local n = tonumber(a1)
-        if ns.IsFiniteNumber(n) and n >= 0 and n <= 1800 then
-            db.warnSeconds = floor(n + 0.5)
+    elseif cmd == "warnpct" then
+        local n = tonumber((a1:gsub("%%$", "")))
+        if ns.IsFiniteNumber(n) and n >= 0 and n <= 50 then
+            db.warnPercent = floor(n + 0.5)
             ns.SyncOptionsPanel()
             if ns.RefreshAll then ns.RefreshAll() end
-            ns.Say("Expiry warning threshold set to " .. db.warnSeconds .. "s (0 = missing only).")
+            ns.Say("Expiry warning percentage set to " .. db.warnPercent .. "% (0 = off).")
         else
-            ns.Say("Usage: /sb warn <0-1800>")
+            ns.Say("Usage: /sb warnpct <0-50>")
+        end
+    elseif cmd == "warn" then
+        local pctStr = a1:match("^(.+)%%$")
+        if pctStr then
+            local n = tonumber(pctStr)
+            if ns.IsFiniteNumber(n) and n >= 0 and n <= 50 then
+                db.warnPercent = floor(n + 0.5)
+                ns.SyncOptionsPanel()
+                if ns.RefreshAll then ns.RefreshAll() end
+                ns.Say("Expiry warning percentage set to " .. db.warnPercent .. "% (0 = off).")
+            else
+                ns.Say("Usage: /sb warn <0-50>% or /sb warn <0-1800>")
+            end
+        else
+            local n = tonumber(a1)
+            if ns.IsFiniteNumber(n) and n >= 0 and n <= 1800 then
+                db.warnSeconds = floor(n + 0.5)
+                ns.SyncOptionsPanel()
+                if ns.RefreshAll then ns.RefreshAll() end
+                ns.Say("Expiry warning threshold set to " .. db.warnSeconds .. "s (0 = off).")
+            else
+                ns.Say("Usage: /sb warn <0-1800> or /sb warn <0-50>%")
+            end
         end
     elseif cmd == "reset" then
         ns.ResetDB()

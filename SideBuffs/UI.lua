@@ -11,6 +11,18 @@ local overlays = {}
 local trackedFrames = {}
 local anyIconVisible = false
 local hooksInstalled = false
+local cachedMultiCol = nil
+
+local VALID_STRATA = {
+    BACKGROUND        = true,
+    LOW               = true,
+    MEDIUM            = true,
+    HIGH              = true,
+    DIALOG            = true,
+    FULLSCREEN        = true,
+    FULLSCREEN_DIALOG = true,
+    TOOLTIP           = true,
+}
 
 -- ─── Forbidden & Supported Frame Validation ──────────────────────────────────
 
@@ -73,7 +85,7 @@ local function AttachIconVisuals(widget, borderR, borderG, borderB)
 
     local function MakeEdge()
         local e = widget:CreateTexture(nil, "OVERLAY")
-        e:SetColorTexture(borderR, borderG, borderB, 0.95)
+        e:SetColorTexture(borderR, borderG, borderB, 0.90)
         return e
     end
 
@@ -98,15 +110,28 @@ local function AttachIconVisuals(widget, borderR, borderG, borderB)
     local text = widget:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     text:SetPoint("CENTER", widget, "CENTER", 0, 0)
     if text.SetFont and STANDARD_TEXT_FONT then
-        text:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+        text:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
     end
     text:Hide()
     widget.text = text
+
+    local badge = widget:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    badge:SetPoint("BOTTOMRIGHT", widget, "BOTTOMRIGHT", 0, 0)
+    if badge.SetFont and STANDARD_TEXT_FONT then
+        badge:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    end
+    badge:Hide()
+    widget.badge = badge
 
     widget._lastBorderR = borderR
     widget._lastBorderG = borderG
     widget._lastBorderB = borderB
     widget._lastText    = false
+    widget._lastBadge   = false
+    widget._lastBadgeR  = nil
+    widget._lastBadgeG  = nil
+    widget._lastBadgeB  = nil
+    widget._lastDesat   = false
     widget._lastTex     = nil
     widget._lastAlpha   = nil
 end
@@ -118,21 +143,57 @@ local function SetWidgetBorderColor(widget, r, g, b)
     local edges = widget.edges
     if not edges then return end
     for i = 1, 4 do
-        edges[i]:SetColorTexture(r, g, b, 0.95)
+        edges[i]:SetColorTexture(r, g, b, 0.90)
     end
     widget._lastBorderR = r
     widget._lastBorderG = g
     widget._lastBorderB = b
 end
 
+local function ShouldUseKeyDown()
+    local getter = (C_CVar and C_CVar.GetCVarBool) or GetCVarBool
+    if type(getter) == "function" then
+        local ok, val = pcall(getter, "ActionButtonUseKeyDown")
+        if ok and not (issecretvalue and issecretvalue(val)) and type(val) == "boolean" then
+            return val
+        end
+    end
+    return true
+end
+
+function ns.ApplyClickRegistration(btn)
+    if not btn or (InCombatLockdown and InCombatLockdown()) then return end
+    local useDown = ShouldUseKeyDown()
+    if btn._useKeyDown == useDown then return end
+    if useDown then
+        btn:RegisterForClicks("LeftButtonDown", "RightButtonDown")
+    else
+        btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    end
+    btn._useKeyDown = useDown
+end
+
+function ns.RefreshClickRegistrations()
+    if InCombatLockdown and InCombatLockdown() then return end
+    for _, ov in pairs(overlays) do
+        if ov and ov.buttons then
+            for _, btn in pairs(ov.buttons) do
+                ns.ApplyClickRegistration(btn)
+            end
+        end
+    end
+end
+
 local function CreateSecureIconButton(def)
     if InCombatLockdown and InCombatLockdown() then return nil end
 
     local btn = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
-    btn:SetFrameStrata("HIGH")
-    btn:SetFrameLevel(50)
+    btn:SetFrameStrata("MEDIUM")
+    btn:SetFrameLevel(20)
+    btn._lStrata = "MEDIUM"
+    btn._lLevel  = 20
     btn:EnableMouse(true)
-    btn:RegisterForClicks("LeftButtonDown", "RightButtonDown", "LeftButtonUp", "RightButtonUp")
+    ns.ApplyClickRegistration(btn)
 
     local b = def.border
     AttachIconVisuals(btn, b[1], b[2], b[3])
@@ -172,50 +233,161 @@ end
 local function CreateFallbackIcon(def)
     local f = CreateFrame("Frame", nil, UIParent)
     f:EnableMouse(false)
-    f:SetFrameStrata("HIGH")
-    f:SetFrameLevel(48)
+    f:SetFrameStrata("MEDIUM")
+    f:SetFrameLevel(18)
+    f._lStrata = "MEDIUM"
+    f._lLevel  = 18
     local b = def.border
     AttachIconVisuals(f, b[1], b[2], b[3])
     f:Hide()
     return f
 end
 
+local function IsMultiColumnLayout()
+    if IsInRaid and IsInRaid() then
+        return true
+    end
+    local minLeft, maxLeft = nil, nil
+    for frame in pairs(trackedFrames) do
+        local ov = overlays[frame]
+        if ov and not ov.isPlayerFrame and not IsForbiddenFrame(frame) and frame.IsVisible and frame:IsVisible() then
+            local ok, left = pcall(function() return frame.GetLeft and frame:GetLeft() end)
+            if ok and not (issecretvalue and issecretvalue(left)) and ns.IsFiniteNumber(left) then
+                if not minLeft or left < minLeft then minLeft = left end
+                if not maxLeft or left > maxLeft then maxLeft = left end
+                if (maxLeft - minLeft) > 20 then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function ns.UpdateLayoutModeCache()
+    cachedMultiCol = IsMultiColumnLayout()
+end
+
+local function ResolvePlacementMode(isPlayerFrame)
+    if isPlayerFrame then
+        return "side"
+    end
+    local mode = (ns.db and ns.db.placement) or "auto"
+    if mode == "inside" or mode == "side" then
+        return mode
+    end
+    if cachedMultiCol == nil then
+        cachedMultiCol = IsMultiColumnLayout()
+    end
+    return cachedMultiCol and "inside" or "side"
+end
+
+local function GetBottomClearance(targetFrame, baseY)
+    local pb = targetFrame and targetFrame.powerBar
+    if pb then
+        local okShown, shown = pcall(function() return pb.IsShown and pb:IsShown() end)
+        if okShown and shown then
+            local okH, h = pcall(function() return pb.GetHeight and pb:GetHeight() end)
+            if okH and not (issecretvalue and issecretvalue(h)) and ns.IsFiniteNumber(h) and h > 0 and h < 24 then
+                return ns.Round(h) + baseY
+            end
+        end
+    end
+    return baseY
+end
+
+local function SyncWidgetLayer(widget, targetFrame, isFallback)
+    local strata = "MEDIUM"
+    if targetFrame and targetFrame.GetFrameStrata then
+        local okS, s = pcall(targetFrame.GetFrameStrata, targetFrame)
+        if okS and not (issecretvalue and issecretvalue(s)) and VALID_STRATA[s] then
+            strata = s
+        end
+    end
+
+    local level = 1
+    if targetFrame and targetFrame.GetFrameLevel then
+        local okL, l = pcall(targetFrame.GetFrameLevel, targetFrame)
+        if okL and not (issecretvalue and issecretvalue(l)) and ns.IsFiniteNumber(l) then
+            level = l
+        end
+    end
+
+    local targetLevel = level + (isFallback and 8 or 10)
+    if widget._lStrata ~= strata then
+        widget:SetFrameStrata(strata)
+        widget._lStrata = strata
+    end
+    if widget._lLevel ~= targetLevel then
+        widget:SetFrameLevel(targetLevel)
+        widget._lLevel = targetLevel
+    end
+end
+
 local function PositionSideWidget(widget, targetFrame, isPlayerFrame, slotIndex)
-    local db      = ns.db or ns.DEFAULTS
-    local size    = db.iconSize or 20
-    local spacing = db.iconSpacing or 2
-    local side    = db.side or "right"
-    local isLeft  = (side == "left")
-    local ox      = isPlayerFrame and (db.playerOffsetX or 4) or (db.offsetX or 3)
-    local oy      = isPlayerFrame and (db.playerOffsetY or 0) or (db.offsetY or 0)
+    local db        = ns.db or ns.DEFAULTS
+    local mode      = ResolvePlacementMode(isPlayerFrame)
+    local spacing   = db.iconSpacing or 2
+    local size, anchor, ox, oy, clearance
+
+    if mode == "inside" then
+        size      = db.raidIconSize or 16
+        anchor    = db.insideAnchor or "BOTTOMRIGHT"
+        ox        = db.insideOffsetX or 2
+        oy        = db.insideOffsetY or 2
+        clearance = (anchor == "BOTTOMRIGHT" or anchor == "BOTTOMLEFT")
+            and GetBottomClearance(targetFrame, oy)
+            or oy
+    else
+        size      = db.iconSize or 20
+        anchor    = db.side or "right"
+        ox        = isPlayerFrame and (db.playerOffsetX or 4) or (db.offsetX or 3)
+        oy        = isPlayerFrame and (db.playerOffsetY or 0) or (db.offsetY or 0)
+        clearance = 0
+    end
 
     if widget._lFrame == targetFrame
-        and widget._lSide == side
+        and widget._lMode == mode
+        and widget._lAnchor == anchor
         and widget._lSize == size
         and widget._lSpace == spacing
         and widget._lOx == ox
         and widget._lOy == oy
+        and widget._lClear == clearance
         and widget._lSlot == slotIndex
     then
         return
     end
 
-    local myPoint    = isLeft and "RIGHT" or "LEFT"
-    local theirPoint = isLeft and "LEFT"  or "RIGHT"
-    local dir        = isLeft and -1 or 1
-    local x          = dir * (ox + slotIndex * (size + spacing))
-
     widget:SetSize(size, size)
     widget:ClearAllPoints()
-    widget:SetPoint(myPoint, targetFrame, theirPoint, x, oy)
 
-    widget._lFrame = targetFrame
-    widget._lSide  = side
-    widget._lSize  = size
-    widget._lSpace = spacing
-    widget._lOx    = ox
-    widget._lOy    = oy
-    widget._lSlot  = slotIndex
+    if mode == "inside" then
+        if anchor == "BOTTOMLEFT" then
+            widget:SetPoint("BOTTOMLEFT", targetFrame, "BOTTOMLEFT", ox + slotIndex * (size + spacing), clearance)
+        elseif anchor == "TOPRIGHT" then
+            widget:SetPoint("TOPRIGHT", targetFrame, "TOPRIGHT", -(ox + slotIndex * (size + spacing)), -oy)
+        else
+            widget:SetPoint("BOTTOMRIGHT", targetFrame, "BOTTOMRIGHT", -(ox + slotIndex * (size + spacing)), clearance)
+        end
+    else
+        local isLeft     = (anchor == "left")
+        local myPoint    = isLeft and "RIGHT" or "LEFT"
+        local theirPoint = isLeft and "LEFT"  or "RIGHT"
+        local dir        = isLeft and -1 or 1
+        local x          = dir * (ox + slotIndex * (size + spacing))
+        widget:SetPoint(myPoint, targetFrame, theirPoint, x, oy)
+    end
+
+    widget._lFrame  = targetFrame
+    widget._lMode   = mode
+    widget._lAnchor = anchor
+    widget._lSize   = size
+    widget._lSpace  = spacing
+    widget._lOx     = ox
+    widget._lOy     = oy
+    widget._lClear  = clearance
+    widget._lSlot   = slotIndex
 end
 
 local function HideSlotPair(btn, fallback)
@@ -284,17 +456,33 @@ local function GetOrCreateFallback(ov, def)
     return fb
 end
 
-local function ApplyVisualState(widget, def, iconTex, alpha, expiring, rem)
+local function ApplyVisualState(widget, def, iconTex, alpha, inRange, expiring, rem, meta)
     if widget._lastTex ~= iconTex then
         widget.tex:SetTexture(iconTex)
         widget._lastTex = iconTex
+    end
+    local desat = (inRange == false)
+    if widget._lastDesat ~= desat and widget.tex and widget.tex.SetDesaturated then
+        widget.tex:SetDesaturated(desat)
+        widget._lastDesat = desat
     end
     if widget._lastAlpha ~= alpha then
         widget:SetAlpha(alpha)
         widget._lastAlpha = alpha
     end
-    if expiring then
+
+    if inRange == false then
+        SetWidgetBorderColor(widget, 0.48, 0.48, 0.48)
+    elseif expiring then
         SetWidgetBorderColor(widget, 1.00, 0.85, 0.15)
+    elseif meta and meta.isGroup then
+        SetWidgetBorderColor(widget, 0.25, 0.90, 1.00)
+    else
+        local b = def.border
+        SetWidgetBorderColor(widget, b[1], b[2], b[3])
+    end
+
+    if expiring then
         local txt = ns.FormatShortTime(rem)
         if widget._lastText ~= txt then
             widget.text:SetText(txt)
@@ -304,11 +492,43 @@ local function ApplyVisualState(widget, def, iconTex, alpha, expiring, rem)
             widget._lastText = txt
         end
     else
-        local b = def.border
-        SetWidgetBorderColor(widget, b[1], b[2], b[3])
         if widget._lastText ~= false then
             widget.text:Hide()
             widget._lastText = false
+        end
+    end
+
+    if widget.badge then
+        local badgeTxt, br, bg, bb = false, nil, nil, nil
+        if meta and meta.missingReagent then
+            badgeTxt = "!"
+            br, bg, bb = 1.00, 0.28, 0.28
+        elseif meta and meta.isGroup then
+            badgeTxt = (meta.missingCount and meta.missingCount > 0) and tostring(meta.missingCount) or "G"
+            br, bg, bb = 1.00, 0.90, 0.25
+        end
+
+        if badgeTxt then
+            if widget._lastBadge ~= badgeTxt then
+                widget.badge:SetText(badgeTxt)
+                if widget._lastBadge == false then
+                    widget.badge:Show()
+                end
+                widget._lastBadge = badgeTxt
+            end
+            if widget._lastBadgeR ~= br or widget._lastBadgeG ~= bg or widget._lastBadgeB ~= bb then
+                if widget.badge.SetTextColor then
+                    widget.badge:SetTextColor(br, bg, bb)
+                end
+                widget._lastBadgeR = br
+                widget._lastBadgeG = bg
+                widget._lastBadgeB = bb
+            end
+        else
+            if widget._lastBadge ~= false then
+                widget.badge:Hide()
+                widget._lastBadge = false
+            end
         end
     end
 end
@@ -324,8 +544,8 @@ end
 -- Returns nextSlotIndex
 local function RenderSlot(
     ov, def, slotIndex, occupiedSlots, unit,
-    iconTex, alpha, expiring, rem,
-    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote
+    iconTex, alpha, inRange, expiring, rem,
+    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote, meta
 )
     local db        = ns.db or ns.DEFAULTS
     local inCombat  = (InCombatLockdown and InCombatLockdown()) and true or false
@@ -344,8 +564,9 @@ local function RenderSlot(
     if wantClick and btn and not inCombat then
         if fb and fb:IsShown() then fb:Hide() end
 
+        SyncWidgetLayer(btn, ov.frame, false)
         PositionSideWidget(btn, ov.frame, ov.isPlayerFrame, slotIndex)
-        ApplyVisualState(btn, def, iconTex, alpha, expiring, rem)
+        ApplyVisualState(btn, def, iconTex, alpha, inRange, expiring, rem, meta)
 
         local init = not btn._attrsInit
         if init or btn._boundUnit ~= unit then
@@ -373,12 +594,22 @@ local function RenderSlot(
         end
         btn._attrsInit = true
 
-        btn._slotIndex       = slotIndex
-        btn._boundIconTex    = iconTex
-        btn._tipTitle        = def.tipTitle
-        btn._tipPrimary      = primaryLabel or primarySpell
-        btn._tipSecondary    = secondaryLabel or secondarySpell
-        btn._tipNote         = tipNote
+        local tipTitle = def.tipTitle or "Missing Buff"
+        if expiring then
+            tipTitle = tipTitle:gsub("^Missing", "Expiring") .. " (" .. ns.FormatShortTime(rem) .. " left)"
+        end
+        if meta and meta.missingCount and meta.missingCount > 0 and IsInRaid and IsInRaid() then
+            tipTitle = string.format("%s (%d missing, %d in range)",
+                tipTitle, meta.missingCount, meta.inRangeMissing or 0)
+        end
+
+        btn._slotIndex         = slotIndex
+        btn._boundIconTex      = iconTex
+        btn._tipTitle          = tipTitle
+        btn._tipPrimary        = primaryLabel or primarySpell
+        btn._tipSecondary      = secondaryLabel or secondarySpell
+        btn._tipNote           = tipNote
+        btn._boundTipTitle     = tipTitle
         btn._boundTipPrimary   = btn._tipPrimary
         btn._boundTipSecondary = btn._tipSecondary
         btn._boundTipNote      = tipNote
@@ -391,11 +622,12 @@ local function RenderSlot(
     --    keep it at its locked slot & keep its bound icon/spell/tooltip consistent!
     if wantClick and btn and inCombat and btn:IsShown() and btn._boundUnit == unit then
         if fb and fb:IsShown() then fb:Hide() end
+        btn._tipTitle     = btn._boundTipTitle or def.tipTitle
         btn._tipPrimary   = btn._boundTipPrimary
         btn._tipSecondary = btn._boundTipSecondary
         btn._tipNote      = btn._boundTipNote
         local keptTex = btn._boundIconTex or iconTex
-        ApplyVisualState(btn, def, keptTex, alpha, expiring, rem)
+        ApplyVisualState(btn, def, keptTex, alpha, inRange, expiring, rem, meta)
         return slotIndex
     end
 
@@ -421,8 +653,9 @@ local function RenderSlot(
     end
 
     fb = GetOrCreateFallback(ov, def)
+    SyncWidgetLayer(fb, ov.frame, true)
     PositionSideWidget(fb, ov.frame, ov.isPlayerFrame, useSlot)
-    ApplyVisualState(fb, def, iconTex, alpha, expiring, rem)
+    ApplyVisualState(fb, def, iconTex, alpha, inRange, expiring, rem, meta)
     if not fb:IsShown() then fb:Show() end
     return useSlot + 1
 end
@@ -478,7 +711,7 @@ function ns.UpdateFrameOverlay(frame)
     end
 
     local activeBuffs = ns.activeBuffs
-    local warnSec = db.warnSeconds or 0
+    local expAlpha = db.expiringAlpha or 0.65
     local oorAlpha = db.outOfRangeAlpha or 0.45
 
     local eligibleAny = false
@@ -520,25 +753,29 @@ function ns.UpdateFrameOverlay(frame)
             local entry = scanned and scanned[def.id]
             local status = entry and entry.status or "UNKNOWN"
             rem = entry and entry.rem or 0
+            local dur = entry and entry.dur or 0
 
             if status == "NONE" then
                 showThis = true
-            elseif status == "HAS" and warnSec > 0 and rem <= warnSec then
+            elseif ns.IsBuffExpiring(status, rem, dur) then
                 showThis = true
                 expiring = true
             end
         end
 
         if showThis then
-            local primarySpell, castIcon, secondarySpell, primaryLabel, secondaryLabel, tipNote =
+            local primarySpell, castIcon, secondarySpell, primaryLabel, secondaryLabel, tipNote, meta =
                 ns.GetActiveCastSpell(def, unit)
             if primarySpell then
-                local inRange = ns.IsSpellInRangeSafe(primarySpell, unit)
-                local alpha = inRange and 1.0 or oorAlpha
+                local primaryRangeRef = (meta and meta.primarySpellID) or primarySpell
+                local fallbackRangeRef = (meta and meta.rangeSpellID) or primarySpell
+                local inRange = ns.CheckUnitInRange(unit, primaryRangeRef, fallbackRangeRef, frame)
+                local baseAlpha = expiring and expAlpha or 1.0
+                local alpha = inRange and baseAlpha or math.min(baseAlpha, oorAlpha)
                 slotIndex = RenderSlot(
                     ov, def, slotIndex, occupiedSlots, unit,
-                    castIcon, alpha, expiring, rem,
-                    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote
+                    castIcon, alpha, inRange, expiring, rem,
+                    primarySpell, secondarySpell, primaryLabel, secondaryLabel, tipNote, meta
                 )
                 shownAny = true
                 anyIconVisible = true

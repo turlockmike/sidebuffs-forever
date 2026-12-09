@@ -2,7 +2,7 @@
 ## Title: |cffff7c0aSideBuffs|r
 ## Notes: Clickable missing-buff icons beside raid, party, and player frames for Druids, Mages, and Priests (WoW Forever).
 ## Author: turlockmike
-## Version: 1.0.0
+## Version: 1.1.0
 ## IconTexture: Interface\AddOns\SideBuffs\Icon.tga
 ## SavedVariablesPerCharacter: SideBuffsDB
 ## X-Curse-Project-ID: 1857512

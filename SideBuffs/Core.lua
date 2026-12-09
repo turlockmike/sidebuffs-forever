@@ -18,7 +18,7 @@ local function ReadTOCVersion()
             return ver
         end
     end
-    return "1.0.0"
+    return "1.1.0"
 end
 
 ns.VERSION = ReadTOCVersion()
@@ -88,19 +88,38 @@ end
 
 ns.DEFAULTS = {
     enabled         = true,
-    side            = "right",   -- "right" | "left"
-    iconSize        = 20,        -- 12..36
-    iconSpacing     = 2,         -- 0..16
-    offsetX         = 3,         -- -200..200
-    offsetY         = 0,         -- -200..200
-    playerOffsetX   = 4,         -- -200..200
-    playerOffsetY   = 0,         -- -200..200
+    placement       = "auto",        -- "auto" | "inside" | "side"
+    insideAnchor    = "BOTTOMRIGHT", -- "BOTTOMRIGHT" | "BOTTOMLEFT" | "TOPRIGHT"
+    side            = "right",       -- "right" | "left"
+    iconSize        = 20,            -- 12..36 (side / party / solo)
+    raidIconSize    = 16,            -- 10..32 (inside raid frames)
+    iconSpacing     = 2,             -- 0..16
+    offsetX         = 3,             -- -200..200
+    offsetY         = 0,             -- -200..200
+    insideOffsetX   = 2,             -- -200..200
+    insideOffsetY   = 2,             -- -200..200
+    playerOffsetX   = 4,             -- -200..200
+    playerOffsetY   = 0,             -- -200..200
     showOnPlayer    = true,
     clickToCast     = true,
-    groupMinMissing = 3,         -- 1..5
-    warnSeconds     = 0,         -- 0..1800 (0 = missing only)
-    outOfRangeAlpha = 0.45,      -- 0.1..1.0
-    thornsMode      = "default", -- "default" | "tanks" | "self" | "everyone" | "off"
+    groupMinMissing = 3,             -- 1..5
+    warnPercent     = 10,            -- 0..50 (0 = off)
+    warnSeconds     = 0,             -- 0..1800 (0 = off)
+    expiringAlpha   = 0.65,          -- 0.2..1.0
+    outOfRangeAlpha = 0.45,          -- 0.1..1.0
+    thornsMode      = "default",     -- "default" | "tanks" | "self" | "everyone" | "off"
+}
+
+ns.VALID_PLACEMENTS = {
+    auto   = true,
+    inside = true,
+    side   = true,
+}
+
+ns.VALID_INSIDE_ANCHORS = {
+    BOTTOMRIGHT = true,
+    BOTTOMLEFT  = true,
+    TOPRIGHT    = true,
 }
 
 ns.VALID_SIDES = {
@@ -137,6 +156,12 @@ local function SanitizeDB(db)
     db.showOnPlayer = (db.showOnPlayer == true)
     db.clickToCast  = (db.clickToCast == true)
 
+    if not ns.VALID_PLACEMENTS[db.placement] then
+        db.placement = ns.DEFAULTS.placement
+    end
+    if not ns.VALID_INSIDE_ANCHORS[db.insideAnchor] then
+        db.insideAnchor = ns.DEFAULTS.insideAnchor
+    end
     if not ns.VALID_SIDES[db.side] then
         db.side = ns.DEFAULTS.side
     end
@@ -147,24 +172,51 @@ local function SanitizeDB(db)
     local iconSize = tonumber(db.iconSize)
     db.iconSize = ns.IsFiniteNumber(iconSize) and ns.Clamp(ns.Round(iconSize), 12, 36) or ns.DEFAULTS.iconSize
 
+    local raidIconSize = tonumber(db.raidIconSize)
+    db.raidIconSize = ns.IsFiniteNumber(raidIconSize) and ns.Clamp(ns.Round(raidIconSize), 10, 32) or ns.DEFAULTS.raidIconSize
+
     local spacing = tonumber(db.iconSpacing)
     db.iconSpacing = ns.IsFiniteNumber(spacing) and ns.Clamp(ns.Round(spacing), 0, 16) or ns.DEFAULTS.iconSpacing
 
     db.offsetX       = SanitizeOffset(db.offsetX,       ns.DEFAULTS.offsetX)
     db.offsetY       = SanitizeOffset(db.offsetY,       ns.DEFAULTS.offsetY)
+    db.insideOffsetX = SanitizeOffset(db.insideOffsetX, ns.DEFAULTS.insideOffsetX)
+    db.insideOffsetY = SanitizeOffset(db.insideOffsetY, ns.DEFAULTS.insideOffsetY)
     db.playerOffsetX = SanitizeOffset(db.playerOffsetX, ns.DEFAULTS.playerOffsetX)
     db.playerOffsetY = SanitizeOffset(db.playerOffsetY, ns.DEFAULTS.playerOffsetY)
 
     local groupMin = tonumber(db.groupMinMissing)
     db.groupMinMissing = ns.IsFiniteNumber(groupMin) and ns.Clamp(ns.Round(groupMin), 1, 5) or ns.DEFAULTS.groupMinMissing
 
+    local warnPct = tonumber(db.warnPercent)
+    db.warnPercent = ns.IsFiniteNumber(warnPct) and ns.Clamp(ns.Round(warnPct), 0, 50) or ns.DEFAULTS.warnPercent
+
     local warnSec = tonumber(db.warnSeconds)
     db.warnSeconds = ns.IsFiniteNumber(warnSec) and ns.Clamp(ns.Round(warnSec), 0, 1800) or ns.DEFAULTS.warnSeconds
+
+    local expAlpha = tonumber(db.expiringAlpha)
+    db.expiringAlpha = ns.IsFiniteNumber(expAlpha) and ns.Clamp(expAlpha, 0.2, 1.0) or ns.DEFAULTS.expiringAlpha
 
     local oorAlpha = tonumber(db.outOfRangeAlpha)
     db.outOfRangeAlpha = ns.IsFiniteNumber(oorAlpha) and ns.Clamp(oorAlpha, 0.1, 1.0) or ns.DEFAULTS.outOfRangeAlpha
 
     return db
+end
+
+function ns.IsBuffExpiring(status, rem, dur)
+    if status ~= "HAS" or not ns.IsFiniteNumber(rem) then
+        return false
+    end
+    local db = ns.db or ns.DEFAULTS
+    local warnPct = db.warnPercent or 0
+    if warnPct > 0 and ns.IsFiniteNumber(dur) and dur > 0 and (rem / dur) <= (warnPct / 100) then
+        return true
+    end
+    local warnSec = db.warnSeconds or 0
+    if warnSec > 0 and rem <= warnSec then
+        return true
+    end
+    return false
 end
 
 function ns.EnsureDB()
@@ -241,17 +293,78 @@ local function tryCheckSpellRange(spellRef, unit)
     return (res == true or res == 1)
 end
 
-function ns.IsSpellInRangeSafe(spellRef, unit)
-    if not spellRef or not unit or not UnitExists(unit) then return true end
-    if UnitIsUnit(unit, "player") then return true end
-    if not UnitIsConnected(unit) then return false end
+local function tryUnitIsVisible(unit)
+    local vis = UnitIsVisible(unit)
+    if issecretvalue and issecretvalue(vis) then return nil end
+    if vis == nil then return nil end
+    return (vis == true or vis == 1)
+end
+
+local function tryUnitInRange(unit)
+    local inRange, checkedRange = UnitInRange(unit)
+    if issecretvalue and (issecretvalue(inRange) or issecretvalue(checkedRange)) then
+        return nil
+    end
+    if (checkedRange == true or checkedRange == 1) and inRange ~= nil then
+        return (inRange == true or inRange == 1)
+    end
+    return nil
+end
+
+local function tryFrameIsDimmed(frame)
+    if not frame or not frame.GetAlpha then return nil end
+    local alpha = frame:GetAlpha()
+    if issecretvalue and issecretvalue(alpha) then return nil end
+    if not ns.IsFiniteNumber(alpha) then return nil end
+    return alpha < 0.80
+end
+
+function ns.CheckUnitInRange(unit, primarySpellRef, fallbackSpellRef, blizzFrame)
+    if not unit or not (UnitExists and UnitExists(unit)) then return true end
+    if UnitIsUnit and UnitIsUnit(unit, "player") then return true end
+    if UnitIsConnected and not UnitIsConnected(unit) then return false end
+
+    if UnitIsVisible then
+        local ok, vis = pcall(tryUnitIsVisible, unit)
+        if ok and vis == false then
+            return false
+        end
+    end
+
     if C_Spell and C_Spell.IsSpellInRange then
-        local ok, inRange = pcall(tryCheckSpellRange, spellRef, unit)
+        if primarySpellRef then
+            local ok, inRange = pcall(tryCheckSpellRange, primarySpellRef, unit)
+            if ok and inRange ~= nil then
+                return inRange
+            end
+        end
+        if fallbackSpellRef and fallbackSpellRef ~= primarySpellRef then
+            local ok, inRange = pcall(tryCheckSpellRange, fallbackSpellRef, unit)
+            if ok and inRange ~= nil then
+                return inRange
+            end
+        end
+    end
+
+    if UnitInRange then
+        local ok, inRange = pcall(tryUnitInRange, unit)
         if ok and inRange ~= nil then
             return inRange
         end
     end
+
+    if blizzFrame then
+        local ok, dimmed = pcall(tryFrameIsDimmed, blizzFrame)
+        if ok and dimmed == true then
+            return false
+        end
+    end
+
     return true
+end
+
+function ns.IsSpellInRangeSafe(spellRef, unit, fallbackSpellRef)
+    return ns.CheckUnitInRange(unit, spellRef, fallbackSpellRef, nil)
 end
 
 local function tryGetItemCount(itemID)

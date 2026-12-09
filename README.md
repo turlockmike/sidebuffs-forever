@@ -12,19 +12,24 @@ Built for **Druids**, **Mages**, and **Priests** with zero Blizzard frame taint,
 
 ## Features
 
-- **Side-Anchored Click-to-Cast Buttons**: Places crisp, color-bordered `SecureActionButtonTemplate` icons cleanly beside raid, party, and player frames (`right` or `left` side) — never covering health bars or tainting Blizzard unit frames.
-- **Smart Raid Group-Buff Switching**:
+- **Smart Raid & Party Placement (`placement = "auto"`)**:
+  - In raids and multi-column layouts, automatically tucks compact `16px` `SecureActionButtonTemplate` icons inside the `BOTTOMRIGHT` corner of each unit's own frame (clearing visible power bars) so icons never overlap neighboring raid columns.
+  - In 5-man parties and on solo `PlayerFrame`, places `20px` icons cleanly beside the frame (`right` or `left` side) — never covering health bars or tainting Blizzard unit frames.
+- **Smart Raid Group-Buff Switching & Visual Badges**:
   - Solo and 5-man parties always default to the single-target buff.
-  - In raids, automatically switches to the group buff (**Left-click: Group**, **Right-click: Single**) only when at least `groupMinMissing` (default `3`) eligible living players in that raid subgroup are missing the buff; otherwise **Left-click: Single**, **Right-click: Group**.
+  - In raids, automatically switches to the group buff (**Left-click: Group**, **Right-click: Single**) only when at least `groupMinMissing` (default `3`) eligible living players in range within that raid subgroup need the buff; otherwise **Left-click: Single**, **Right-click: Group**.
+  - Group casts show a cyan border and gold missing-count badge; missing reagents show a red `!` badge; out-of-range allies desaturate and dim (`0.45` alpha) with a muted gray border.
+- **Percentage Expiry Warnings (`10%` Default)**:
+  - Automatically surfaces buffs with `<= 10%` duration remaining slightly faded (`0.65` alpha) with an amber border and countdown text (or optionally `<= N` seconds via `/sb warn`).
 - **Smart Class & Role Filtering**:
   - Mana buffs (**Arcane Intellect**, **Divine Spirit**) filter by unit class (`UnitClass`), so Bear/Cat Druids stay eligible while Warriors and Rogues are automatically skipped and never inflate raid subgroup missing counts.
   - **Thorns** defaults to assigned tanks (`TANK` role or raid `MAINTANK`) when any tank is set in your group, and falls back to yourself when solo or no tank role is assigned.
 - **WoW Forever 1.60.1 Combat Safety**:
-  - All `C_UnitAuras` reads, field accesses, and comparisons run inside `pcall` with a GUID-keyed combat secrecy cache.
-  - If a buff drops mid-combat while the secure button is hidden, a non-secure visual indicator appears in the exact same spot and swaps seamlessly to the clickable secure button on `PLAYER_REGEN_ENABLED`.
+  - All `C_UnitAuras` reads, field accesses, range checks, and comparisons run inside `pcall` with a GUID-keyed combat secrecy cache (preserving `duration` and `expirationTime`).
+  - If a buff drops or expires mid-combat while the secure button is hidden, a non-secure visual indicator appears in the exact same spot and swaps seamlessly to the clickable secure button on `PLAYER_REGEN_ENABLED`.
 - **Zero-Overhead Architecture**:
   - Single-pass aura scanner with per-refresh memoization (walks a unit's auras at most once per pass even with multiple tracked Priest buffs).
-  - Zero `OnUpdate` loops; coalesced event refreshes and an on-demand `0.75s` ticker that stops completely when idle.
+  - Zero `OnUpdate` loops; coalesced event refreshes, parent-synced frame strata/level, `ActionButtonUseKeyDown`-aware click registration, and a dual-rate ticker (`2.0s` idle expiry watch / `0.75s` active) that stops completely when idle.
   - Complete no-op on non-buffing classes (Warrior, Rogue, Hunter, Warlock, Paladin, Shaman).
 - **In-Game Options Panel & Slash Commands**: Native Retail/Forever `Settings` canvas panel plus full `/sb` and `/sidebuffs` CLI control.
 
@@ -47,16 +52,21 @@ Use `/sb` or `/sidebuffs`:
 - `/sb help` — list available commands
 - `/sb config` or `/sb options` — open the Blizzard Settings panel
 - `/sb on` | `/sb off` — enable or disable SideBuffs
-- `/sb side left` | `/sb side right` — anchor icons on the left or right edge of frames (default `right`)
-- `/sb offset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` for raid/party frames (default `3 0`, range `-200..200`)
+- `/sb placement auto|inside|side` — `auto` places inside raid frames and outside party/solo frames (default `auto`)
+- `/sb corner br|bl|tr` — set inside-frame anchor corner (`BOTTOMRIGHT`, `BOTTOMLEFT`, `TOPRIGHT`)
+- `/sb raidsize <10-32>` — set inside-raid icon size in pixels (default `16`)
+- `/sb insideoffset <x> <y>` — set inside-frame corner inset (default `2 2`, range `-200..200`)
+- `/sb side left` | `/sb side right` — anchor outside icons on the left or right edge of frames (default `right`)
+- `/sb offset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` for outside raid/party frames (default `3 0`, range `-200..200`)
 - `/sb playeroffset <x> <y>` — set outward horizontal gap `x` and vertical nudge `y` for solo `PlayerFrame` (default `4 0`, range `-200..200`)
-- `/sb size <12-36>` — set icon size in pixels (default `20`)
+- `/sb size <12-36>` — set outside icon size in pixels (default `20`)
 - `/sb groupmin <1-5>` — set raid subgroup missing threshold for group buffs (default `3`)
 - `/sb buff <id> on|off` — toggle a tracked buff (e.g. `/sb buff shadow on`)
 - `/sb thorns default|tanks|self|everyone|off` — set Druid Thorns targeting mode
 - `/sb click on|off` — toggle click-to-cast secure buttons
 - `/sb player on|off` — toggle icon beside solo `PlayerFrame` (auto-hides whenever a Compact Party/Raid frame already displays you)
-- `/sb warn <0-1800>` — also show expiring buffs with `<= N` seconds remaining (`0` = missing only)
+- `/sb warnpct <0-50>` — warn when `<= N%` duration remains (default `10`, `0` = off)
+- `/sb warn <0-1800>` — also show expiring buffs with `<= N` seconds remaining (or pass `<0-50>%`, `0` = off)
 - `/sb debug` — print live tracked frame and button state
 - `/sb reset` — reset all settings to defaults
 

@@ -41,6 +41,14 @@ local function tryMatchAura(getter, names, ...)
         error("invalid expirationTime")
     end
 
+    local dur = aura.duration
+    if issecretvalue and issecretvalue(dur) then
+        error("secret aura.duration")
+    end
+    if type(dur) ~= "number" or dur ~= dur or dur < 0 then
+        dur = 0
+    end
+
     local rem
     if exp == 0 then
         rem = huge
@@ -50,13 +58,13 @@ local function tryMatchAura(getter, names, ...)
             error("invalid remaining time")
         end
     end
-    return "HIT", rem, exp, matched
+    return "HIT", rem, exp, matched, dur
 end
 
 local function matchAura(getter, names, ...)
-    local ok, st, rem, exp, matched = pcall(tryMatchAura, getter, names, ...)
+    local ok, st, rem, exp, matched, dur = pcall(tryMatchAura, getter, names, ...)
     if not ok then return "BLOCKED" end
-    return st, rem, exp, matched
+    return st, rem, exp, matched, dur
 end
 
 -- GUID-keyed combat secrecy cache: auraCache[guid] = { _seen = t, [buffId] = exp|false }
@@ -209,11 +217,11 @@ function ns.ScanUnit(unit)
             for j = 1, #names do
                 local nm = names[j]
                 if nm then
-                    local st, rem, exp = matchAura(
+                    local st, rem, exp, _, dur = matchAura(
                         C_UnitAuras.GetAuraDataBySpellName, names, unit, nm, "HELPFUL"
                     )
                     if st == "HIT" then
-                        hits[def.id] = { rem = rem, exp = exp }
+                        hits[def.id] = { rem = rem, exp = exp, dur = dur }
                         hitCount = hitCount + 1
                         break
                     elseif st == "BLOCKED" then
@@ -234,7 +242,7 @@ function ns.ScanUnit(unit)
             local allNames = ns.allMatchNames
             local nameToId = ns.nameToBuffId
             for i = 1, 40 do
-                local st, rem, exp, matched = matchAura(byIndex, allNames, unit, i, "HELPFUL")
+                local st, rem, exp, matched, dur = matchAura(byIndex, allNames, unit, i, "HELPFUL")
                 if st == "BLOCKED" then
                     walkBlocked = true
                     break
@@ -245,7 +253,7 @@ function ns.ScanUnit(unit)
                 if st == "HIT" and matched then
                     local bid = nameToId[matched]
                     if bid and wantedById[bid] and not hits[bid] then
-                        hits[bid] = { rem = rem, exp = exp }
+                        hits[bid] = { rem = rem, exp = exp, dur = dur }
                         hitCount = hitCount + 1
                     end
                 end
@@ -273,25 +281,34 @@ function ns.ScanUnit(unit)
         local hit = hits[bid]
 
         if hit then
-            result[bid] = { status = "HAS", rem = hit.rem }
-            if cache then cache[bid] = hit.exp end
+            result[bid] = { status = "HAS", rem = hit.rem, dur = hit.dur or 0 }
+            if cache then cache[bid] = { exp = hit.exp, dur = hit.dur or 0 } end
         elseif not blocked then
-            result[bid] = { status = "NONE", rem = 0 }
+            result[bid] = { status = "NONE", rem = 0, dur = 0 }
             if cache then cache[bid] = false end
         else
-            local cachedExp = cache and cache[bid]
+            local cachedEntry = cache and cache[bid]
+            local cachedExp, cachedDur
+            if type(cachedEntry) == "table" then
+                cachedExp = cachedEntry.exp
+                cachedDur = cachedEntry.dur or 0
+            else
+                cachedExp = cachedEntry
+                cachedDur = 0
+            end
+
             if cachedExp == false then
-                result[bid] = { status = "NONE", rem = 0 }
+                result[bid] = { status = "NONE", rem = 0, dur = 0 }
             elseif type(cachedExp) == "number" then
                 if cachedExp == 0 then
-                    result[bid] = { status = "HAS", rem = huge }
+                    result[bid] = { status = "HAS", rem = huge, dur = cachedDur }
                 elseif cachedExp > now then
-                    result[bid] = { status = "HAS", rem = cachedExp - now }
+                    result[bid] = { status = "HAS", rem = cachedExp - now, dur = cachedDur }
                 else
-                    result[bid] = { status = "NONE", rem = 0 }
+                    result[bid] = { status = "NONE", rem = 0, dur = 0 }
                 end
             else
-                result[bid] = { status = "UNKNOWN", rem = 0 }
+                result[bid] = { status = "UNKNOWN", rem = 0, dur = 0 }
             end
         end
     end
@@ -307,7 +324,7 @@ function ns.GetUnitBuffState(unit, buffId)
     local scanned = ns.ScanUnit(unit)
     local entry = scanned and scanned[buffId]
     if not entry then
-        return "UNKNOWN", 0
+        return "UNKNOWN", 0, 0
     end
-    return entry.status, entry.rem
+    return entry.status, entry.rem, entry.dur or 0
 end

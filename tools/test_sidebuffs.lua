@@ -52,6 +52,7 @@ end
 local function CreateMockTexture(owner)
     return {
         _shown = true,
+        _desaturated = false,
         SetAllPoints = function() end,
         SetPoint = function() end,
         SetSize = function() end,
@@ -66,6 +67,9 @@ local function CreateMockTexture(owner)
             self._texture = tex
             if owner then owner._setTexCalls = (owner._setTexCalls or 0) + 1 end
         end,
+        SetDesaturated = function(self, d)
+            self._desaturated = (d == true)
+        end,
         Show = function(self) self._shown = true end,
         Hide = function(self) self._shown = false end,
         IsShown = function(self) return self._shown end,
@@ -77,12 +81,14 @@ local function CreateMockFontString()
         _shown = true,
         _text = "",
         _justifyH = "LEFT",
+        _color = { 1, 1, 1 },
         SetPoint = function() end,
         SetFont = function() end,
         SetWidth = function() end,
         SetJustifyH = function(self, j) self._justifyH = j end,
         SetText = function(self, t) self._text = tostring(t or "") end,
         GetText = function(self) return self._text end,
+        SetTextColor = function(self, r, g, b) self._color = { r, g, b } end,
         Show = function(self) self._shown = true end,
         Hide = function(self) self._shown = false end,
         IsShown = function(self) return self._shown end,
@@ -123,12 +129,27 @@ local function CreateMockFrame(frameType, name, parent, template)
     function f:GetName() return self._name end
     function f:GetParent() return self._parent end
     function f:IsForbidden() return false end
-    function f:SetFrameStrata(s) self._strata = s end
-    function f:SetFrameLevel(l) self._level = l end
+    function f:SetFrameStrata(s)
+        if self._isSecure and envState.inCombat then
+            error("COMBAT LOCKDOWN VIOLATION: Secure button SetFrameStrata() during combat!")
+        end
+        self._strata = s
+    end
+    function f:GetFrameStrata() return self._strata end
+    function f:SetFrameLevel(l)
+        if self._isSecure and envState.inCombat then
+            error("COMBAT LOCKDOWN VIOLATION: Secure button SetFrameLevel() during combat!")
+        end
+        self._level = l
+    end
+    function f:GetFrameLevel() return self._level end
     function f:EnableMouse(v) self._mouse = v end
     function f:RegisterEvent(ev) self._events[ev] = true end
     function f:UnregisterAllEvents() self._events = {} end
     function f:RegisterForClicks(...)
+        if self._isSecure and envState.inCombat then
+            error("COMBAT LOCKDOWN VIOLATION: Secure button RegisterForClicks() during combat!")
+        end
         self._clicks = {}
         for i = 1, select("#", ...) do
             self._clicks[select(i, ...)] = true
@@ -177,6 +198,8 @@ local function CreateMockFrame(frameType, name, parent, template)
         self._setAlphaCalls = self._setAlphaCalls + 1
     end
     function f:GetAlpha() return self._alpha end
+    function f:GetWidth() return self._width end
+    function f:GetHeight() return self._height end
     function f:SetSize(w, h)
         if self._isSecure and envState.inCombat then
             error("COMBAT LOCKDOWN VIOLATION: Secure button SetSize() during combat!")
@@ -206,19 +229,36 @@ local function CreateMockFrame(frameType, name, parent, template)
     return f
 end
 
-local function CreateBlizzardUnitFrame(name, unit, parent)
+local function CreateBlizzardUnitFrame(name, unit, parent, opts)
+    opts = opts or {}
     local f = {
         _name = name,
         _parent = parent,
         _shown = true,
+        _strata = opts.strata or "LOW",
+        _level = opts.level or 2,
+        _left = opts.left or 0,
+        _alpha = opts.alpha or 1.0,
         _hooks = {},
         unit = unit,
         displayedUnit = unit,
     }
+    if opts.pbHeight then
+        f.powerBar = {
+            _shown = true,
+            _height = opts.pbHeight,
+            IsShown = function(self) return self._shown end,
+            GetHeight = function(self) return self._height end,
+        }
+    end
     function f:GetName() return self._name end
     function f:GetParent() return self._parent end
     function f:IsForbidden() return false end
     function f:IsVisible() return self._shown end
+    function f:GetFrameStrata() return self._strata end
+    function f:GetFrameLevel() return self._level end
+    function f:GetLeft() return self._left end
+    function f:GetAlpha() return self._alpha end
     function f:Hide()
         self._shown = false
         if self._hooks.OnHide then
@@ -230,7 +270,7 @@ local function CreateBlizzardUnitFrame(name, unit, parent)
         self._hooks[ev] = self._hooks[ev] or {}
         table.insert(self._hooks[ev], fn)
     end
-    local initialKeys = { unit = true, displayedUnit = true }
+    local initialKeys = { unit = true, displayedUnit = true, powerBar = true }
     for k in pairs(f) do initialKeys[k] = true end
     envState.blizzFrameSnapshots[f] = initialKeys
     return f
@@ -340,6 +380,9 @@ local function SetupWorld(opts)
             [17029] = 20,
         },
         rangeMap = {},
+        unitInRangeMap = {},
+        unitVisibleMap = {},
+        useKeyDown = (opts.useKeyDown ~= false),
         chatLog = {},
         timers = {},
         tickers = {},
@@ -466,12 +509,37 @@ local function SetupWorld(opts)
         return da.guid == db.guid
     end
 
+    _G.C_CVar = {
+        GetCVarBool = function(name)
+            if name == "ActionButtonUseKeyDown" then return envState.useKeyDown end
+            return false
+        end,
+    }
+    _G.UnitIsVisible = function(u)
+        if envState.unitVisibleMap[u] ~= nil then
+            return envState.unitVisibleMap[u]
+        end
+        return envState.units[u] ~= nil
+    end
+    _G.UnitInRange = function(u)
+        local r = envState.unitInRangeMap[u]
+        if type(r) == "table" then
+            return r[1], r[2]
+        end
+        if r ~= nil then
+            return r, true
+        end
+        return true, true
+    end
     _G.Enum = { SpellBookSpellBank = { Player = 0 } }
     _G.C_Spell = {
         GetSpellInfo = function(id) return SPELL_CATALOG[id] end,
-        IsSpellInRange = function(_, unit)
-            if envState.rangeMap[unit] ~= nil then
-                return envState.rangeMap[unit]
+        IsSpellInRange = function(spellRef, unit)
+            local entry = envState.rangeMap[unit]
+            if type(entry) == "table" then
+                return entry[spellRef]
+            elseif entry ~= nil then
+                return entry
             end
             return true
         end,
@@ -615,7 +683,7 @@ print("=== SideBuffs Unit & Regression Test Suite ===")
 -- ─── 1. DRUID TESTS ──────────────────────────────────────────────────────────
 
 runTest("Druid solo: PlayerFrame shows Mark + Thorns (effective self)", function()
-    local ns = SetupWorld({
+    local ns, fire = SetupWorld({
         playerClass = "DRUID",
         knownSpells = { 1126, 21849, 467 },
     })
@@ -631,8 +699,15 @@ runTest("Druid solo: PlayerFrame shows Mark + Thorns (effective self)", function
     assertEq(ov.buttons.mark:GetAttribute("unit2"), "player", "unit2 attr set")
     assertEq(ov.buttons.mark:GetAttribute("type1"), "spell", "type1 attr set")
     assertTrue(ov.buttons.mark._clicks.LeftButtonDown and ov.buttons.mark._clicks.RightButtonDown
-        and ov.buttons.mark._clicks.LeftButtonUp and ov.buttons.mark._clicks.RightButtonUp,
-        "all 4 click edges registered")
+        and not ov.buttons.mark._clicks.LeftButtonUp and not ov.buttons.mark._clicks.RightButtonUp,
+        "ActionButtonUseKeyDown=true registers Down clicks only")
+    envState.useKeyDown = false
+    fire("CVAR_UPDATE", "ActionButtonUseKeyDown")
+    assertTrue(ov.buttons.mark._clicks.LeftButtonUp and ov.buttons.mark._clicks.RightButtonUp
+        and not ov.buttons.mark._clicks.LeftButtonDown and not ov.buttons.mark._clicks.RightButtonDown,
+        "CVAR_UPDATE switches to Up clicks only when ActionButtonUseKeyDown=false")
+    envState.useKeyDown = true
+    fire("CVAR_UPDATE", "ActionButtonUseKeyDown")
     assertEq(ov.buttons.thorns:GetAttribute("spell1"), "Thorns", "Thorns spell1")
     AssertZeroTaint()
 end)
@@ -1335,7 +1410,10 @@ runTest("Side left/right placement, range alpha, warn countdown, options panel, 
     }
     ns.RefreshAll()
     assertEq(ns.IsAnyIconVisible(), false, "No icons visible when all buffed")
-    assertEq(ns.IsTickerActive(), false, "Ticker cancels itself when idle")
+    assertEq(ns.IsTickerActive(), true, "Idle ticker stays at 2.0s while warnPercent=10")
+    assertEq(ns.GetTickerInterval(), 2.0, "Idle ticker interval is 2.0s")
+    ns.HandleSlashCommand("warnpct 0")
+    assertEq(ns.IsTickerActive(), false, "Ticker cancels itself when idle and warnings off")
 
     ns.HandleSlashCommand("")
     ns.HandleSlashCommand("help")
@@ -1382,6 +1460,192 @@ runTest("Zero unexpected global leaks across all addon files", function()
             error("Unexpected global variable leaked: " .. tostring(k))
         end
     end
+end)
+
+-- ─── 7. v1.1.0 REGRESSION TESTS ─────────────────────────────────────────────
+
+runTest("v1.1.0: Multi-column raid inside BOTTOMRIGHT layout, powerBar clearance, corners & party side auto", function()
+    local ns, fire = SetupWorld({
+        playerClass = "DRUID",
+        knownSpells = { 9885, 21850, 9910 },
+        tocVersion = "1.1.0",
+    })
+    envState.inRaid = true
+
+    -- 2-column 10-man raid: Group 1 at left=100, Group 2 at left=190
+    envState.units.raid1 = { guid = "R1", class = "WARRIOR", subgroup = 1, role = "TANK",   auras = {} }
+    envState.units.raid2 = { guid = "R2", class = "PRIEST",  subgroup = 1, role = "HEALER", auras = { { name = "Mark of the Wild", expirationTime = 2800, duration = 1800 } } }
+    envState.units.raid6 = { guid = "R6", class = "DRUID",   subgroup = 2, role = "DAMAGER",auras = { { name = "Mark of the Wild", expirationTime = 2800, duration = 1800 }, { name = "Thorns", expirationTime = 1600, duration = 600 } } }
+    envState.units.raid7 = { guid = "R7", class = "PRIEST",  subgroup = 2, role = "HEALER", auras = {} }
+    envState.units.player = envState.units.raid6
+
+    _G.CompactRaidGroup1Member1 = CreateBlizzardUnitFrame("CompactRaidGroup1Member1", "raid1", _G.UIParent, { left = 100, strata = "LOW", level = 2 })
+    _G.CompactRaidGroup1Member2 = CreateBlizzardUnitFrame("CompactRaidGroup1Member2", "raid2", _G.UIParent, { left = 100, strata = "LOW", level = 2, pbHeight = 8 })
+    _G.CompactRaidGroup2Member1 = CreateBlizzardUnitFrame("CompactRaidGroup2Member1", "raid6", _G.UIParent, { left = 190, strata = "LOW", level = 2, pbHeight = 8 })
+    _G.CompactRaidGroup2Member2 = CreateBlizzardUnitFrame("CompactRaidGroup2Member2", "raid7", _G.UIParent, { left = 190, strata = "LOW", level = 2, pbHeight = 8 })
+    fire("RAID_ROSTER_UPDATE")
+
+    local ov1 = ns.GetOverlayForFrame(_G.CompactRaidGroup1Member1)
+    local ptMark = ov1.buttons.mark._points[1]
+    local ptThorns = ov1.buttons.thorns._points[1]
+    assertEq(ptMark.relTo, _G.CompactRaidGroup1Member1, "Anchored to own frame")
+    assertEq(ptMark.point, "BOTTOMRIGHT", "Auto raid anchors inside BOTTOMRIGHT")
+    assertEq(ptMark.x, -2, "Slot 0 inside x")
+    assertEq(ptMark.y, 2, "Warrior no powerBar inside y=2")
+    assertEq(ptThorns.x, -(2 + 16 + 2), "Slot 1 shifts left by raidIconSize+spacing")
+    assertEq(ov1.buttons.mark:GetWidth(), 16, "Raid inside size 16")
+    assertEq(ov1.buttons.mark:GetFrameStrata(), "LOW", "Strata synced to LOW")
+    assertEq(ov1.buttons.mark:GetFrameLevel(), 12, "Level synced to 2+10=12")
+
+    local ov7 = ns.GetOverlayForFrame(_G.CompactRaidGroup2Member2)
+    assertEq(ov7.buttons.mark._points[1].y, 10, "Healer visible powerBar clearance = 8+2 = 10")
+
+    ns.HandleSlashCommand("corner bl")
+    assertEq(ov1.buttons.mark._points[1].point, "BOTTOMLEFT", "BOTTOMLEFT corner")
+    assertEq(ov1.buttons.mark._points[1].x, 2, "BOTTOMLEFT slot 0 x")
+    ns.HandleSlashCommand("corner tr")
+    assertEq(ov1.buttons.mark._points[1].point, "TOPRIGHT", "TOPRIGHT corner")
+    assertEq(ov7.buttons.mark._points[1].y, -2, "TOPRIGHT ignores bottom powerBar")
+    ns.HandleSlashCommand("placement side")
+    assertEq(ov1.buttons.mark._points[1].point, "LEFT", "placement=side restores outside anchoring")
+    AssertZeroTaint()
+
+    -- 5-man single column keeps side in auto mode
+    local nsP, fireP = SetupWorld({ playerClass = "DRUID", knownSpells = { 9885, 9910 } })
+    envState.units.party1 = { guid = "P2", class = "WARRIOR", auras = {} }
+    _G.CompactPartyFrameMember1 = CreateBlizzardUnitFrame("CompactPartyFrameMember1", "player", _G.UIParent, { left = 20 })
+    _G.CompactPartyFrameMember2 = CreateBlizzardUnitFrame("CompactPartyFrameMember2", "party1", _G.UIParent, { left = 20 })
+    fireP("GROUP_ROSTER_UPDATE")
+    assertEq(nsP.GetOverlayForFrame(_G.CompactPartyFrameMember2).buttons.mark._points[1].point, "LEFT", "Party auto uses side")
+    nsP.HandleSlashCommand("placement inside")
+    assertEq(nsP.GetOverlayForFrame(_G.CompactPartyFrameMember2).buttons.mark._points[1].point, "BOTTOMRIGHT", "placement=inside forces inside")
+    AssertZeroTaint()
+end)
+
+runTest("v1.1.0: OOR fallbacks (numeric ID, UnitInRange, frame alpha), desaturation & badges", function()
+    local ns, fire = SetupWorld({
+        playerClass = "DRUID",
+        knownSpells = { 9885, 21850 },
+        reagents = { [17026] = 20 },
+    })
+    envState.inRaid = true
+    for i = 1, 4 do
+        envState.units["raid" .. i] = { guid = "G-" .. i, class = "PRIEST", subgroup = 1, auras = {} }
+    end
+    local f1 = CreateBlizzardUnitFrame("CompactRaidFrame1", "raid1", _G.UIParent, { left = 100 })
+    local f2 = CreateBlizzardUnitFrame("CompactRaidFrame2", "raid2", _G.UIParent, { left = 100 })
+    local f3 = CreateBlizzardUnitFrame("CompactRaidFrame3", "raid3", _G.UIParent, { left = 100 })
+    local f4 = CreateBlizzardUnitFrame("CompactRaidFrame4", "raid4", _G.UIParent, { left = 100, alpha = 0.55 })
+    _G.CompactRaidFrame1, _G.CompactRaidFrame2, _G.CompactRaidFrame3, _G.CompactRaidFrame4 = f1, f2, f3, f4
+
+    -- raid1 in range; raid2 OOR via numeric spellID; raid3 OOR via UnitInRange; raid4 OOR via frame alpha
+    envState.rangeMap.raid2 = { [9885] = false }
+    envState.rangeMap.raid3 = { [9885] = nil, ["Mark of the Wild"] = nil }
+    envState.unitInRangeMap.raid3 = { false, true }
+    envState.rangeMap.raid4 = { [9885] = MakeSecretValue("r4"), ["Mark of the Wild"] = MakeSecretValue("r4s") }
+    envState.unitInRangeMap.raid4 = { MakeSecretValue("ur4"), MakeSecretValue("ur4c") }
+
+    fire("RAID_ROSTER_UPDATE")
+
+    local b1 = ns.GetOverlayForFrame(f1).buttons.mark
+    local b2 = ns.GetOverlayForFrame(f2).buttons.mark
+    local b3 = ns.GetOverlayForFrame(f3).buttons.mark
+    local b4 = ns.GetOverlayForFrame(f4).buttons.mark
+
+    -- Only 1 in-range missing -> raid1 casts single Mark (no reagent waste); OOR units still indicate group need ('4')
+    assertEq(b1:GetAttribute("spell1"), "Mark of the Wild", "1 in-range missing casts single Mark")
+    assertEq(b1:GetAttribute("spell2"), "Gift of the Wild", "Right-click offers Gift")
+    assertEq(b1.badge:IsShown(), false, "Single Mark hides group badge")
+
+    assertEq(b2:GetAlpha(), 0.45, "OOR numeric ID alpha=0.45")
+    assertTrue(b2.tex._desaturated, "OOR numeric ID desaturated")
+    assertEq(b2:GetAttribute("spell1"), "Gift of the Wild", "OOR unit shows group need")
+    assertEq(b2.badge:GetText(), "4", "Group badge shows '4'")
+    assertEq(b3:GetAlpha(), 0.45, "OOR UnitInRange alpha=0.45")
+    assertTrue(b3.tex._desaturated, "OOR UnitInRange desaturated")
+    assertEq(b4:GetAlpha(), 0.45, "OOR frame alpha=0.45")
+    assertTrue(b4.tex._desaturated, "OOR frame alpha desaturated")
+
+    -- Bring all 4 in range -> Gift primary, cyan border, '4' badge; then 0 Wild Thornroot -> red '!' badge
+    envState.rangeMap = {}
+    envState.unitInRangeMap = {}
+    f4._alpha = 1.0
+    ns.RefreshAll()
+    assertEq(b1:GetAttribute("spell1"), "Gift of the Wild", "4 in-range -> Gift of the Wild")
+    assertEq(b1.badge:GetText(), "4", "Group badge shows '4'")
+
+    envState.reagents[17026] = 0
+    fire("BAG_UPDATE_DELAYED")
+    assertEq(b1:GetAttribute("spell1"), "Mark of the Wild", "0 Thornroot falls back to Mark")
+    assertEq(b1.badge:GetText(), "!", "Missing reagent shows '!' badge")
+    assertEq(b1.badge._color[1], 1.00, "Missing reagent badge is red")
+    AssertZeroTaint()
+end)
+
+runTest("v1.1.0: Under-10% expiry warning, faded alpha, secrecy duration cache & dual-rate ticker", function()
+    local ns, fire = SetupWorld({
+        playerClass = "DRUID",
+        knownSpells = { 9885, 21850, 9910 },
+        now = 1000,
+    })
+    envState.inRaid = true
+    local fullMark   = { name = "Mark of the Wild", expirationTime = 2800, duration = 1800 }
+    local fullThorns = { name = "Thorns", expirationTime = 1600, duration = 600 }
+    envState.units.raid1 = { guid = "E1", class = "WARRIOR", subgroup = 1, role = "TANK", auras = { fullMark, fullThorns } }
+    envState.units.raid2 = { guid = "E2", class = "PRIEST",  subgroup = 1, auras = { fullMark } }
+    envState.units.raid3 = { guid = "E3", class = "MAGE",    subgroup = 1, auras = { fullMark } }
+    envState.units.player = envState.units.raid2
+
+    local f1 = CreateBlizzardUnitFrame("CompactRaidFrame1", "raid1")
+    local f2 = CreateBlizzardUnitFrame("CompactRaidFrame2", "raid2")
+    local f3 = CreateBlizzardUnitFrame("CompactRaidFrame3", "raid3")
+    _G.CompactRaidFrame1, _G.CompactRaidFrame2, _G.CompactRaidFrame3 = f1, f2, f3
+    fire("RAID_ROSTER_UPDATE")
+
+    assertEq(ns.IsAnyIconVisible(), false, "Fully buffed -> no icons")
+    assertEq(ns.GetTickerInterval(), 2.0, "Idle expiry ticker runs at 2.0s")
+
+    -- 30m Mark at 190s (10.5%) hidden -> 175s (9.7%) shown at 0.65 alpha + "2m" + Expiring tooltip
+    envState.units.raid2.auras = { { name = "Mark of the Wild", expirationTime = 1190, duration = 1800 } }
+    ns.RefreshAll()
+    assertTrue(not (ns.GetOverlayForFrame(f2).buttons.mark and ns.GetOverlayForFrame(f2).buttons.mark:IsShown()), "10.5% Mark hidden")
+
+    envState.units.raid2.auras = { { name = "Mark of the Wild", expirationTime = 1175, duration = 1800 } }
+    ns.RefreshAll()
+    local b2 = ns.GetOverlayForFrame(f2).buttons.mark
+    assertTrue(b2 and b2:IsShown(), "9.7% Mark shown")
+    assertEq(b2:GetAlpha(), 0.65, "Expiring Mark faded alpha 0.65")
+    assertEq(b2.text:GetText(), "2m", "Expiring Mark countdown text")
+    assertTrue(b2._tipTitle:find("^Expiring") ~= nil, "Expiring tooltip label")
+    assertEq(ns.GetTickerInterval(), 0.75, "Visible icon promotes ticker to 0.75s")
+
+    -- 10m Thorns at 55s (9.1%) shown at 0.65 alpha + "55"
+    envState.units.raid1.auras = { fullMark, { name = "Thorns", expirationTime = 1055, duration = 600 } }
+    ns.RefreshAll()
+    local b1t = ns.GetOverlayForFrame(f1).buttons.thorns
+    assertTrue(b1t and b1t:IsShown(), "9.1% Thorns shown")
+    assertEq(b1t:GetAlpha(), 0.65, "Expiring Thorns faded alpha 0.65")
+    assertEq(b1t.text:GetText(), "55", "Expiring Thorns countdown '55'")
+
+    -- Combat secrecy preserves duration so crossing <10% mid-combat triggers expiring fallback
+    envState.units.raid3.auras = { { name = "Mark of the Wild", expirationTime = 1190, duration = 1800 } }
+    ns.RefreshAll()
+    envState.inCombat = true
+    envState.aurasSecret = true
+    envState.throwOnAuraRead = true
+    envState.now = 1020
+    ns.RefreshAll()
+    local fb3 = ns.GetOverlayForFrame(f3).fallbacks.mark
+    assertTrue(fb3 and fb3:IsShown(), "Secrecy cache preserves duration and triggers expiring fallback")
+    assertEq(fb3:GetAlpha(), 0.65, "Secrecy expiring fallback alpha 0.65")
+    assertEq(fb3.text:GetText(), "2m", "Secrecy expiring countdown '2m'")
+
+    envState.inCombat = false
+    ns.HandleSlashCommand("warnpct 15")
+    assertEq(ns.db.warnPercent, 15, "/sb warnpct 15")
+    ns.HandleSlashCommand("warn 10%")
+    assertEq(ns.db.warnPercent, 10, "/sb warn 10%")
+    AssertZeroTaint()
 end)
 
 print(string.format("\nSummary: %d passed, %d failed.", passed, failed))

@@ -189,25 +189,30 @@ function ns.UnitIsEligibleForBuff(unit, def)
 end
 
 function ns.CountSubgroupMissing(def, subgroup)
-    if not def or not subgroup then return 0 end
+    if not def or not subgroup then return 0, 0 end
 
     local byBuff = subgroupMissingCache[def.id]
     if ns.inRefreshPass and byBuff and byBuff[subgroup] ~= nil then
-        return byBuff[subgroup]
+        local cached = byBuff[subgroup]
+        return cached.total, cached.inRange
     end
 
     BuildRosterCache()
     local members = subgroupMembersCache and subgroupMembersCache[subgroup]
-    local missing = 0
+    local totalMissing = 0
+    local inRangeMissing = 0
+    local rangeRef = (def.maxSingleRank and def.maxSingleRank.id) or def.singleID or def.singleName
 
     if members then
-        local warnSec = (ns.db and ns.db.warnSeconds) or 0
         for i = 1, #members do
             local u = members[i]
             if ns.UnitIsEligibleForBuff(u, def) then
-                local st, rem = ns.GetUnitBuffState(u, def.id)
-                if st == "NONE" or (st == "HAS" and warnSec > 0 and rem <= warnSec) then
-                    missing = missing + 1
+                local st, rem, dur = ns.GetUnitBuffState(u, def.id)
+                if st == "NONE" or ns.IsBuffExpiring(st, rem, dur) then
+                    totalMissing = totalMissing + 1
+                    if ns.CheckUnitInRange(u, rangeRef, def.singleName, nil) then
+                        inRangeMissing = inRangeMissing + 1
+                    end
                 end
             end
         end
@@ -218,9 +223,9 @@ function ns.CountSubgroupMissing(def, subgroup)
             byBuff = {}
             subgroupMissingCache[def.id] = byBuff
         end
-        byBuff[subgroup] = missing
+        byBuff[subgroup] = { total = totalMissing, inRange = inRangeMissing }
     end
-    return missing
+    return totalMissing, inRangeMissing
 end
 
 -- ─── Rank Selection (Target-Level Downranking & Reagent Checking) ────────────
@@ -271,13 +276,14 @@ local function FormatRankBinding(spellName, rankObj, maxRankObj)
     return rankObj.id, string.format("%s (Rank %d)", spellName, rankObj.rank)
 end
 
--- Returns: primarySpell, iconTex, secondarySpell, primaryLabel, secondaryLabel, tipNote
+-- Returns: primarySpell, iconTex, secondarySpell, primaryLabel, secondaryLabel, tipNote, meta
 function ns.GetActiveCastSpell(def, unit)
-    if not def then return nil, nil, nil, nil, nil, nil end
+    if not def then return nil, nil, nil, nil, nil, nil, nil end
 
     local targetLevel = unit and ns.SafeUnitLevel(unit) or nil
     local sRank = def.knowsSingle and PickSingleRank(def, targetLevel) or nil
     local sSpell, sLabel = FormatRankBinding(def.singleName, sRank, def.maxSingleRank)
+    local singleRangeID = (sRank and sRank.id) or (def.maxSingleRank and def.maxSingleRank.id) or def.singleID
 
     if def.knowsGroup and IsInRaid and IsInRaid() then
         local gRank, reagentNote = PickGroupRank(def, targetLevel)
@@ -285,36 +291,85 @@ function ns.GetActiveCastSpell(def, unit)
 
         local minMissing = (ns.db and ns.db.groupMinMissing) or 3
         local sg = unit and ns.GetUnitSubgroup(unit) or nil
-        local wantGroup = (sg ~= nil) and (ns.CountSubgroupMissing(def, sg) >= minMissing)
+        local totalMissing, inRangeMissing = 0, 0
+        if sg ~= nil then
+            totalMissing, inRangeMissing = ns.CountSubgroupMissing(def, sg)
+        end
+
+        local unitInRange = true
+        if unit then
+            unitInRange = ns.CheckUnitInRange(unit, singleRangeID, def.singleName, nil)
+        end
+        local effectiveMissing = unitInRange and inRangeMissing or totalMissing
+        local wantGroup = (sg ~= nil) and (effectiveMissing >= minMissing)
+        local missingReagent = (wantGroup and not gRank and reagentNote ~= nil)
+
+        local meta = {
+            isGroup        = false,
+            missingCount   = totalMissing,
+            inRangeMissing = inRangeMissing,
+            missingReagent = missingReagent,
+            primarySpellID = nil,
+            rangeSpellID   = singleRangeID,
+        }
 
         if gRank then
             if wantGroup then
-                return gSpell, def.groupIcon, sSpell, gLabel, sLabel, nil
+                meta.isGroup = true
+                meta.primarySpellID = gRank.id
+                return gSpell, def.groupIcon, sSpell, gLabel, sLabel, nil, meta
             elseif sRank then
-                return sSpell, def.singleIcon, gSpell, sLabel, gLabel, nil
+                meta.primarySpellID = sRank.id
+                return sSpell, def.singleIcon, gSpell, sLabel, gLabel, nil, meta
             else
-                return gSpell, def.groupIcon, nil, gLabel, nil, nil
+                meta.isGroup = true
+                meta.primarySpellID = gRank.id
+                meta.rangeSpellID = gRank.id
+                return gSpell, def.groupIcon, nil, gLabel, nil, nil, meta
             end
         else
             if sRank then
-                return sSpell, def.singleIcon, nil, sLabel, nil, reagentNote
+                meta.primarySpellID = sRank.id
+                return sSpell, def.singleIcon, nil, sLabel, nil, (wantGroup and reagentNote or nil), meta
             end
-            return nil, nil, nil, nil, nil, reagentNote
+            meta.missingReagent = (reagentNote ~= nil)
+            return nil, nil, nil, nil, nil, reagentNote, meta
         end
     end
 
     if sRank then
-        return sSpell, def.singleIcon, nil, sLabel, nil, nil
+        return sSpell, def.singleIcon, nil, sLabel, nil, nil, {
+            isGroup        = false,
+            missingCount   = 0,
+            inRangeMissing = 0,
+            missingReagent = false,
+            primarySpellID = sRank.id,
+            rangeSpellID   = singleRangeID,
+        }
     end
 
     if def.knowsGroup then
         local gRank, reagentNote = PickGroupRank(def, targetLevel)
         if gRank then
             local gSpell, gLabel = FormatRankBinding(def.groupName, gRank, def.maxGroupRank)
-            return gSpell, def.groupIcon, nil, gLabel, nil, nil
+            return gSpell, def.groupIcon, nil, gLabel, nil, nil, {
+                isGroup        = true,
+                missingCount   = 0,
+                inRangeMissing = 0,
+                missingReagent = false,
+                primarySpellID = gRank.id,
+                rangeSpellID   = gRank.id,
+            }
         end
-        return nil, nil, nil, nil, nil, reagentNote
+        return nil, nil, nil, nil, nil, reagentNote, {
+            isGroup        = false,
+            missingCount   = 0,
+            inRangeMissing = 0,
+            missingReagent = (reagentNote ~= nil),
+            primarySpellID = nil,
+            rangeSpellID   = singleRangeID,
+        }
     end
 
-    return nil, nil, nil, nil, nil, nil
+    return nil, nil, nil, nil, nil, nil, nil
 end
