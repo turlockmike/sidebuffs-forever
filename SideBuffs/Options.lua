@@ -133,10 +133,15 @@ local CORNER_ALIASES = {
     topright    = "TOPRIGHT",
 }
 
-local THORNS_CYCLE = { "default", "tanks", "self", "everyone", "off" }
+local THORNS_CYCLE     = { "default", "tanks", "self", "everyone", "off" }
+local MAGE_ARMOR_CYCLE = { "auto", "molten", "mage", "ice", "frost" }
 
 local function NextThornsMode(cur)
     return NextInCycle(THORNS_CYCLE, cur, "default")
+end
+
+local function NextMageArmor(cur)
+    return NextInCycle(MAGE_ARMOR_CYCLE, cur, "auto")
 end
 
 function ns.RegisterOptionsPanel()
@@ -298,7 +303,7 @@ function ns.RegisterOptionsPanel()
                     db.buffs[def.id] = v
                 end
             )
-            y = y - 26
+            y = y - 24
         end
 
         if ns.playerClass == "DRUID" then
@@ -313,6 +318,20 @@ function ns.RegisterOptionsPanel()
             syncControls[#syncControls + 1] = function()
                 local db = ns.db or ns.DEFAULTS
                 thornsBtn.label:SetText("Thorns: " .. tostring(db.thornsMode))
+            end
+            syncControls[#syncControls]()
+            y = y - 34
+        elseif ns.playerClass == "MAGE" then
+            y = y - 8
+            local armorBtn = CreateSmallActionButton(panel, "Armor: auto", 190, 24, y, function()
+                local db = ns.EnsureDB()
+                db.mageArmor = NextMageArmor(db.mageArmor)
+                ns.SyncOptionsPanel()
+                if ns.RefreshAll then ns.RefreshAll() end
+            end)
+            syncControls[#syncControls + 1] = function()
+                local db = ns.db or ns.DEFAULTS
+                armorBtn.label:SetText("Armor: " .. tostring(db.mageArmor))
             end
             syncControls[#syncControls]()
             y = y - 34
@@ -377,6 +396,11 @@ local function PrintStatus()
     local extra = ""
     if ns.playerClass == "DRUID" then
         extra = " | Thorns: " .. tostring(db.thornsMode) .. " (eff: " .. tostring(ns.EffectiveThornsMode()) .. ")"
+    elseif ns.playerClass == "MAGE" then
+        local armorDef = ns.activeBuffById.armor
+        local primary = armorDef and ns.ResolveBuffVariants(armorDef) or nil
+        local eff = primary and primary.name or "none"
+        extra = " | Armor: " .. tostring(db.mageArmor) .. " (eff: " .. tostring(eff) .. ")"
     end
 
     ns.Say(string.format(
@@ -420,6 +444,8 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb buff <id> on | off|r        toggle a tracked buff for your class")
     if ns.playerClass == "DRUID" then
         DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb thorns <mode>|r             default | tanks | self | everyone | off")
+    elseif ns.playerClass == "MAGE" then
+        DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb armor <type>|r              auto | molten | mage | ice | frost")
     end
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb click on | off|r            toggle click-to-cast")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffffff/sb player on | off|r           toggle solo PlayerFrame icon")
@@ -585,6 +611,21 @@ function ns.HandleSlashCommand(msg)
             ns.Say("Thorns mode set to |cffffffff" .. a1 .. "|r (effective now: " .. ns.EffectiveThornsMode() .. ").")
         else
             ns.Say("Usage: /sb thorns default|tanks|self|everyone|off")
+        end
+    elseif cmd == "armor" then
+        if ns.playerClass ~= "MAGE" then
+            ns.Say("Armor selection is only used by Mages.")
+            return
+        end
+        if ns.VALID_MAGE_ARMORS[a1] then
+            db.mageArmor = a1
+            ns.SyncOptionsPanel()
+            if ns.RefreshAll then ns.RefreshAll() end
+            local armorDef = ns.activeBuffById.armor
+            local primary = armorDef and ns.ResolveBuffVariants(armorDef) or nil
+            ns.Say("Mage armor set to |cffffffff" .. a1 .. "|r (effective now: " .. tostring(primary and primary.name or "none") .. ").")
+        else
+            ns.Say("Usage: /sb armor auto|molten|mage|ice|frost")
         end
     elseif cmd == "click" then
         if a1 == "on" or a1 == "off" then

@@ -96,6 +96,72 @@ ns.CLASS_BUFFS = {
             defaultEnabled     = true,
             tipTitle           = "Missing Intellect",
         },
+        {
+            id                 = "armor",
+            label              = "Mage Armor (Self)",
+            singleID           = 6117,
+            singleFallbackName = "Mage Armor",
+            singleFallbackIcon = "Interface\\Icons\\Spell_MageArmor",
+            variants           = {
+                {
+                    key          = "molten",
+                    label        = "Molten Armor",
+                    spellID      = 428741,
+                    fallbackName = "Molten Armor",
+                    fallbackIcon = "Interface\\Icons\\Ability_Mage_MoltenArmor",
+                    ranks        = {
+                        { id = 30482,  rank = 1, minLevel = 1 },
+                        { id = 428741, rank = 1, minLevel = 1 },
+                    },
+                },
+                {
+                    key          = "mage",
+                    label        = "Mage Armor",
+                    spellID      = 6117,
+                    fallbackName = "Mage Armor",
+                    fallbackIcon = "Interface\\Icons\\Spell_MageArmor",
+                    ranks        = {
+                        { id = 6117,  rank = 1, minLevel = 1 },
+                        { id = 22782, rank = 2, minLevel = 1 },
+                        { id = 22783, rank = 3, minLevel = 1 },
+                    },
+                },
+                {
+                    key          = "ice",
+                    label        = "Ice Armor",
+                    spellID      = 7302,
+                    fallbackName = "Ice Armor",
+                    fallbackIcon = "Interface\\Icons\\Spell_Frost_FrostArmor02",
+                    ranks        = {
+                        { id = 7302,  rank = 1, minLevel = 1 },
+                        { id = 7320,  rank = 2, minLevel = 1 },
+                        { id = 10219, rank = 3, minLevel = 1 },
+                        { id = 10220, rank = 4, minLevel = 1 },
+                    },
+                },
+                {
+                    key          = "frost",
+                    label        = "Frost Armor",
+                    spellID      = 168,
+                    fallbackName = "Frost Armor",
+                    fallbackIcon = "Interface\\Icons\\Spell_Frost_FrostArmor02",
+                    ranks        = {
+                        { id = 168,  rank = 1, minLevel = 1 },
+                        { id = 7300, rank = 2, minLevel = 1 },
+                        { id = 7301, rank = 3, minLevel = 1 },
+                    },
+                    supersededBy = "ice",
+                },
+            },
+            groupID            = nil,
+            groupFallbackName  = nil,
+            groupFallbackIcon  = nil,
+            groupRanks         = nil,
+            border             = { 0.40, 0.85, 1.00 },
+            targetFilter       = "self",
+            defaultEnabled     = true,
+            tipTitle           = "Missing Armor",
+        },
     },
     PRIEST = {
         {
@@ -169,6 +235,47 @@ ns.CLASS_BUFFS = {
             defaultEnabled     = false,
             tipTitle           = "Missing Shadow Protection",
         },
+        {
+            id                 = "innerfire",
+            label              = "Inner Fire (Self)",
+            singleID           = 588,
+            singleFallbackName = "Inner Fire",
+            singleFallbackIcon = "Interface\\Icons\\Spell_Holy_InnerFire",
+            singleRanks        = {
+                { id = 588,   rank = 1, minLevel = 1 },
+                { id = 7128,  rank = 2, minLevel = 1 },
+                { id = 602,   rank = 3, minLevel = 1 },
+                { id = 1006,  rank = 4, minLevel = 1 },
+                { id = 10951, rank = 5, minLevel = 1 },
+                { id = 10952, rank = 6, minLevel = 1 },
+            },
+            groupID            = nil,
+            groupFallbackName  = nil,
+            groupFallbackIcon  = nil,
+            groupRanks         = nil,
+            border             = { 1.00, 0.72, 0.25 },
+            targetFilter       = "self",
+            defaultEnabled     = true,
+            tipTitle           = "Missing Inner Fire",
+        },
+        {
+            id                 = "shadowform",
+            label              = "Shadowform (Self)",
+            singleID           = 15473,
+            singleFallbackName = "Shadowform",
+            singleFallbackIcon = "Interface\\Icons\\Spell_Shadow_Shadowform",
+            singleRanks        = {
+                { id = 15473, rank = 1, minLevel = 1 },
+            },
+            groupID            = nil,
+            groupFallbackName  = nil,
+            groupFallbackIcon  = nil,
+            groupRanks         = nil,
+            border             = { 0.58, 0.25, 0.90 },
+            targetFilter       = "self",
+            defaultEnabled     = true,
+            tipTitle           = "Missing Shadowform",
+        },
     },
 }
 
@@ -194,6 +301,30 @@ local function CloneRanks(ranks)
     return copy
 end
 
+local function CloneVariants(variants)
+    if not variants then return nil end
+    local copy = {}
+    for i = 1, #variants do
+        local v = variants[i]
+        copy[i] = {
+            key          = v.key,
+            label        = v.label,
+            spellID      = v.spellID,
+            fallbackName = v.fallbackName,
+            fallbackIcon = v.fallbackIcon,
+            ranks        = CloneRanks(v.ranks),
+            supersededBy = v.supersededBy,
+            name         = v.fallbackName,
+            icon         = v.fallbackIcon,
+            knownRanks   = {},
+            maxRank      = nil,
+            minLevel     = nil,
+            knows        = false,
+        }
+    end
+    return copy
+end
+
 local function CloneDef(src)
     return {
         id                   = src.id,
@@ -202,6 +333,7 @@ local function CloneDef(src)
         singleFallbackName   = src.singleFallbackName,
         singleFallbackIcon   = src.singleFallbackIcon,
         singleRanks          = CloneRanks(src.singleRanks),
+        variants             = CloneVariants(src.variants),
         groupID              = src.groupID,
         groupFallbackName    = src.groupFallbackName,
         groupFallbackIcon    = src.groupFallbackIcon,
@@ -240,27 +372,111 @@ local function ScanKnownRanks(rankTable, outList)
     return outList[count], outList[1].minLevel
 end
 
+local function AddMatchName(def, name)
+    if not name or name == "" then return end
+    for i = 1, #def.matchNames do
+        if def.matchNames[i] == name then
+            return
+        end
+    end
+    def.matchNames[#def.matchNames + 1] = name
+    if not ns.nameToBuffId[name] then
+        ns.allMatchNames[#ns.allMatchNames + 1] = name
+        ns.nameToBuffId[name] = def.id
+    end
+end
+
+function ns.ResolveBuffVariants(def)
+    if not def or not def.variants then return nil, nil end
+
+    local pref = nil
+    if def.id == "armor" and ns.db then
+        pref = ns.db.mageArmor
+    end
+
+    local knownByKey = {}
+    local primary = nil
+    for i = 1, #def.variants do
+        local v = def.variants[i]
+        if v.knows then
+            knownByKey[v.key] = v
+            if pref and pref ~= "auto" and v.key == pref then
+                primary = v
+            end
+        end
+    end
+
+    if not primary then
+        for i = 1, #def.variants do
+            local v = def.variants[i]
+            if v.knows then
+                primary = v
+                break
+            end
+        end
+    end
+
+    if not primary then return nil, nil end
+
+    local secondary = nil
+    for i = 1, #def.variants do
+        local v = def.variants[i]
+        if v.knows and v ~= primary then
+            if not (v.supersededBy and knownByKey[v.supersededBy]) then
+                secondary = v
+                break
+            end
+        end
+    end
+    return primary, secondary
+end
+
 function ns.RefreshSpells()
     ns.Wipe(ns.allMatchNames)
     ns.Wipe(ns.nameToBuffId)
 
     for i = 1, #ns.activeBuffs do
         local def = ns.activeBuffs[i]
-
-        local maxSingle, minSingleLvl = ScanKnownRanks(def.singleRanks, def.knownSingleRanks)
-        def.maxSingleRank        = maxSingle
-        def.minSingleTargetLevel = minSingleLvl
-        def.knowsSingle          = (maxSingle ~= nil)
-
-        local sInfo = (maxSingle and ns.SafeSpellInfo(maxSingle.id)) or ns.SafeSpellInfo(def.singleID)
-        def.singleName = (sInfo and sInfo.name)   or def.singleFallbackName
-        def.singleIcon = (sInfo and sInfo.iconID) or def.singleFallbackIcon
-
         ns.Wipe(def.matchNames)
-        if def.singleName then
-            def.matchNames[#def.matchNames + 1] = def.singleName
-            ns.allMatchNames[#ns.allMatchNames + 1] = def.singleName
-            ns.nameToBuffId[def.singleName] = def.id
+
+        if def.variants then
+            local anyKnown = false
+            local minLvl = nil
+            for j = 1, #def.variants do
+                local v = def.variants[j]
+                local maxR, vMin = ScanKnownRanks(v.ranks, v.knownRanks)
+                v.maxRank  = maxR
+                v.minLevel = vMin
+                v.knows    = (maxR ~= nil)
+                local vInfo = (maxR and ns.SafeSpellInfo(maxR.id)) or ns.SafeSpellInfo(v.spellID)
+                v.name = (vInfo and vInfo.name)   or v.fallbackName
+                v.icon = (vInfo and vInfo.iconID) or v.fallbackIcon
+                AddMatchName(def, v.name)
+                if v.knows then
+                    anyKnown = true
+                    if vMin and (not minLvl or vMin < minLvl) then
+                        minLvl = vMin
+                    end
+                end
+            end
+
+            local primary = ns.ResolveBuffVariants(def)
+            def.knowsSingle          = anyKnown
+            def.maxSingleRank        = primary and primary.maxRank or nil
+            def.minSingleTargetLevel = minLvl
+            def.singleName           = (primary and primary.name) or def.singleFallbackName
+            def.singleIcon           = (primary and primary.icon) or def.singleFallbackIcon
+        else
+            local maxSingle, minSingleLvl = ScanKnownRanks(def.singleRanks, def.knownSingleRanks)
+            def.maxSingleRank        = maxSingle
+            def.minSingleTargetLevel = minSingleLvl
+            def.knowsSingle          = (maxSingle ~= nil)
+
+            local sInfo = (maxSingle and ns.SafeSpellInfo(maxSingle.id)) or ns.SafeSpellInfo(def.singleID)
+            def.singleName = (sInfo and sInfo.name)   or def.singleFallbackName
+            def.singleIcon = (sInfo and sInfo.iconID) or def.singleFallbackIcon
+
+            AddMatchName(def, def.singleName)
         end
 
         if def.groupRanks then
@@ -273,11 +489,7 @@ function ns.RefreshSpells()
             def.groupName = (gInfo and gInfo.name)   or def.groupFallbackName
             def.groupIcon = (gInfo and gInfo.iconID) or def.groupFallbackIcon
 
-            if def.groupName then
-                def.matchNames[#def.matchNames + 1] = def.groupName
-                ns.allMatchNames[#ns.allMatchNames + 1] = def.groupName
-                ns.nameToBuffId[def.groupName] = def.id
-            end
+            AddMatchName(def, def.groupName)
         else
             ns.Wipe(def.knownGroupRanks)
             def.maxGroupRank        = nil

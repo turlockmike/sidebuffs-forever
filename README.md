@@ -40,9 +40,12 @@ Built for **Druids**, **Mages**, and **Priests** with zero Blizzard frame taint,
 | **Druid** | `mark` | Mark of the Wild (`1126`) | Gift of the Wild (`21849`) | All living allies | ON |
 | **Druid** | `thorns` | Thorns (`467`) | — | Tanks if assigned, else self (`default`) | ON |
 | **Mage** | `intellect` | Arcane Intellect (`1459`) | Arcane Brilliance (`23028`) | Mana classes (incl. Bear/Cat Druids) | ON |
+| **Mage** | `armor` | Molten / Mage / Ice / Frost Armor | — | Self only (any active armor satisfies) | ON |
 | **Priest** | `fortitude` | Power Word: Fortitude (`1243`) | Prayer of Fortitude (`21562`) | All living allies | ON |
 | **Priest** | `spirit` | Divine Spirit (`14752`) | Prayer of Spirit (`27681`) | Mana classes (incl. Bear/Cat Druids) | ON |
 | **Priest** | `shadow` | Shadow Protection (`976`) | Prayer of Shadow Protection (`27683`) | All living allies | OFF |
+| **Priest** | `innerfire` | Inner Fire (`588`) | — | Self only | ON |
+| **Priest** | `shadowform` | Shadowform (`15473`) | — | Self only (auto-hidden if unknown) | ON |
 
 ## Slash Commands
 
@@ -63,6 +66,7 @@ Use `/sb` or `/sidebuffs`:
 - `/sb groupmin <1-5>` — set raid subgroup missing threshold for group buffs (default `3`)
 - `/sb buff <id> on|off` — toggle a tracked buff (e.g. `/sb buff shadow on`)
 - `/sb thorns default|tanks|self|everyone|off` — set Druid Thorns targeting mode
+- `/sb armor auto|molten|mage|ice|frost` — set preferred Mage Armor for left-click (any active armor hides the icon)
 - `/sb click on|off` — toggle click-to-cast secure buttons
 - `/sb player on|off` — toggle icon beside solo `PlayerFrame` (auto-hides whenever a Compact Party/Raid frame already displays you)
 - `/sb warnpct <0-50>` — warn when `<= N%` duration remains (default `10`, `0` = off)

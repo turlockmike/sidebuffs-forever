@@ -322,6 +322,19 @@ local SPELL_CATALOG = {
     [10156] = { name = "Arcane Intellect",  iconID = 135932 },
     [10157] = { name = "Arcane Intellect",  iconID = 135932 },
     [23028] = { name = "Arcane Brilliance", iconID = 135869 },
+    -- Mage Armors (Frost / Ice / Mage / Molten, mutually exclusive self-only)
+    [168]    = { name = "Frost Armor",  iconID = 135843 },
+    [7300]   = { name = "Frost Armor",  iconID = 135843 },
+    [7301]   = { name = "Frost Armor",  iconID = 135843 },
+    [7302]   = { name = "Ice Armor",    iconID = 135843 },
+    [7320]   = { name = "Ice Armor",    iconID = 135843 },
+    [10219]  = { name = "Ice Armor",    iconID = 135843 },
+    [10220]  = { name = "Ice Armor",    iconID = 135843 },
+    [6117]   = { name = "Mage Armor",   iconID = 135991 },
+    [22782]  = { name = "Mage Armor",   iconID = 135991 },
+    [22783]  = { name = "Mage Armor",   iconID = 135991 },
+    [30482]  = { name = "Molten Armor", iconID = 132221 },
+    [428741] = { name = "Molten Armor", iconID = 132221 },
     -- Priest Power Word: Fortitude (R1..R6) & Prayer (R1..R2)
     [1243]  = { name = "Power Word: Fortitude", iconID = 135987 },
     [1244]  = { name = "Power Word: Fortitude", iconID = 135987 },
@@ -342,6 +355,14 @@ local SPELL_CATALOG = {
     [10957] = { name = "Shadow Protection",           iconID = 136121 },
     [10958] = { name = "Shadow Protection",           iconID = 136121 },
     [27683] = { name = "Prayer of Shadow Protection", iconID = 135945 },
+    -- Priest Inner Fire (R1..R6, self-only) & Shadowform (self-only)
+    [588]   = { name = "Inner Fire",                  iconID = 135926 },
+    [7128]  = { name = "Inner Fire",                  iconID = 135926 },
+    [602]   = { name = "Inner Fire",                  iconID = 135926 },
+    [1006]  = { name = "Inner Fire",                  iconID = 135926 },
+    [10951] = { name = "Inner Fire",                  iconID = 135926 },
+    [10952] = { name = "Inner Fire",                  iconID = 135926 },
+    [15473] = { name = "Shadowform",                  iconID = 136200 },
 }
 
 local ITEM_NAMES = {
@@ -1645,6 +1666,199 @@ runTest("v1.1.0: Under-10% expiry warning, faded alpha, secrecy duration cache &
     assertEq(ns.db.warnPercent, 15, "/sb warnpct 15")
     ns.HandleSlashCommand("warn 10%")
     assertEq(ns.db.warnPercent, 10, "/sb warn 10%")
+    AssertZeroTaint()
+end)
+
+runTest("Priest Inner Fire: self-only on PlayerFrame/Party/Raid, highest rank, expiry & toggle", function()
+    local ns, fire = SetupWorld({
+        playerClass = "PRIEST",
+        knownSpells = { 10938, 21564, 27841, 27681, 10952 }, -- Inner Fire R6 only
+        now = 1000,
+    })
+
+    -- Solo PlayerFrame shows Inner Fire alongside Fort + Spirit
+    local pOv = ns.GetOverlayForFrame(PlayerFrame)
+    assertTrue(pOv.buttons.innerfire and pOv.buttons.innerfire:IsShown(), "Solo PlayerFrame shows Inner Fire")
+    assertEq(pOv.buttons.innerfire:GetAttribute("spell1"), "Inner Fire", "Inner Fire casts by localized name")
+    assertEq(pOv.buttons.innerfire:GetAttribute("spell2"), nil, "Inner Fire has no group secondary spell")
+    assertEq(pOv.buttons.innerfire:GetAttribute("unit"), "player", "Inner Fire binds unit=player")
+    assertEq(pOv.buttons.innerfire:GetAttribute("unit1"), "player", "Inner Fire binds unit1=player")
+
+    -- In raid, Inner Fire appears ONLY on the Priest's own raid frame (never allies) and still binds unit="player"
+    envState.inRaid = true
+    envState.units.raid1 = { guid = "Player-0002", class = "WARRIOR", subgroup = 1, auras = {} }
+    envState.units.raid2 = { guid = "Player-0001", class = "PRIEST",  subgroup = 1, auras = {} } -- player
+    envState.units.raid3 = { guid = "Player-0003", class = "PRIEST",  subgroup = 1, auras = {} } -- another priest
+    for i = 1, 3 do
+        _G["CompactRaidFrame" .. i] = CreateBlizzardUnitFrame("CompactRaidFrame" .. i, "raid" .. i)
+    end
+    fire("RAID_ROSTER_UPDATE")
+
+    assertTrue(not (pOv.buttons.innerfire and pOv.buttons.innerfire:IsShown()), "Solo PlayerFrame hidden in raid")
+    local ovAllyWar = ns.GetOverlayForFrame(_G.CompactRaidFrame1)
+    local ovSelf    = ns.GetOverlayForFrame(_G.CompactRaidFrame2)
+    local ovAllyPri = ns.GetOverlayForFrame(_G.CompactRaidFrame3)
+
+    assertTrue(not ovAllyWar.buttons.innerfire, "Warrior never gets Inner Fire")
+    assertTrue(not ovAllyPri.buttons.innerfire, "Other Priest never gets Inner Fire")
+    assertTrue(ovSelf.buttons.innerfire and ovSelf.buttons.innerfire:IsShown(), "Own raid frame shows Inner Fire")
+    assertEq(ovSelf.buttons.innerfire:GetAttribute("unit"), "player", "Raid Inner Fire binds unit=player")
+    assertEq(ovSelf.buttons.innerfire:GetAttribute("spell1"), "Inner Fire", "Raid Inner Fire casts Inner Fire")
+
+    -- Active Inner Fire hides icon; <= 10% remaining (55s / 600s) surfaces amber expiring countdown
+    envState.units.raid2.auras = { { name = "Inner Fire", expirationTime = 1600, duration = 600 } }
+    envState.units.player.auras = envState.units.raid2.auras
+    fire("UNIT_AURA", "raid2")
+    assertTrue(not ovSelf.buttons.innerfire:IsShown(), "Active Inner Fire hides icon")
+
+    envState.units.raid2.auras = { { name = "Inner Fire", expirationTime = 1055, duration = 600 } }
+    envState.units.player.auras = envState.units.raid2.auras
+    fire("UNIT_AURA", "raid2")
+    assertTrue(ovSelf.buttons.innerfire:IsShown(), "Expiring Inner Fire (<10%) surfaces icon")
+    assertEq(ovSelf.buttons.innerfire:GetAlpha(), 0.65, "Expiring Inner Fire alpha 0.65")
+    assertEq(ovSelf.buttons.innerfire.text:GetText(), "55", "Expiring Inner Fire countdown '55'")
+
+    -- Toggle off and back on via /sb buff innerfire
+    ns.HandleSlashCommand("buff innerfire off")
+    assertTrue(not ovSelf.buttons.innerfire:IsShown(), "/sb buff innerfire off hides icon")
+    ns.HandleSlashCommand("buff innerfire on")
+    assertTrue(ovSelf.buttons.innerfire:IsShown(), "/sb buff innerfire on restores icon")
+
+    -- Single-pass aura walk still holds with 4 tracked Priest buffs
+    envState.units.raid2.auras = {}
+    envState.units.player.auras = {}
+    ns.HandleSlashCommand("buff shadow on")
+    envState.indexWalkCalls = {}
+    ns.RefreshAll()
+    assertEq(envState.indexWalkCalls.raid2, 1, "Single-pass aura walk with all 4 Priest buffs active")
+    AssertZeroTaint()
+end)
+
+runTest("Priest Shadowform: hidden for healers, self-only for Shadow Priests, permanent aura hides cleanly", function()
+    -- Healer Priest (does not know Shadowform) -> never tracks or displays Shadowform
+    local nsHeal = SetupWorld({
+        playerClass = "PRIEST",
+        knownSpells = { 10938, 10952 },
+    })
+    assertEq(nsHeal.activeBuffById.shadowform.knowsSingle, false, "Healer does not know Shadowform")
+    local hOv = nsHeal.GetOverlayForFrame(PlayerFrame)
+    assertTrue(not (hOv.buttons.shadowform and hOv.buttons.shadowform:IsShown()), "Healer never sees Shadowform icon")
+
+    -- Shadow Priest (knows Shadowform 15473)
+    local ns, fire = SetupWorld({
+        playerClass = "PRIEST",
+        knownSpells = { 10938, 10952, 15473 },
+        now = 1000,
+    })
+    local pOv = ns.GetOverlayForFrame(PlayerFrame)
+    assertTrue(pOv.buttons.shadowform and pOv.buttons.shadowform:IsShown(), "Shadow Priest sees Shadowform on PlayerFrame")
+    assertEq(pOv.buttons.shadowform:GetAttribute("spell1"), "Shadowform", "Shadowform spell1")
+    assertEq(pOv.buttons.shadowform:GetAttribute("unit"), "player", "Shadowform unit=player")
+
+    -- In raid: only on self, never on another Priest
+    envState.inRaid = true
+    envState.units.raid1 = { guid = "Player-0001", class = "PRIEST", subgroup = 1, auras = {} }
+    envState.units.raid2 = { guid = "Player-0002", class = "PRIEST", subgroup = 1, auras = {} }
+    _G.CompactRaidFrame1 = CreateBlizzardUnitFrame("CompactRaidFrame1", "raid1")
+    _G.CompactRaidFrame2 = CreateBlizzardUnitFrame("CompactRaidFrame2", "raid2")
+    fire("RAID_ROSTER_UPDATE")
+
+    local ovSelf = ns.GetOverlayForFrame(_G.CompactRaidFrame1)
+    local ovAlly = ns.GetOverlayForFrame(_G.CompactRaidFrame2)
+    assertTrue(ovSelf.buttons.shadowform and ovSelf.buttons.shadowform:IsShown(), "Own raid frame shows Shadowform")
+    assertTrue(not ovAlly.buttons.shadowform, "Ally Priest never sees Shadowform")
+
+    -- Permanent Shadowform aura (expirationTime = 0, duration = 0) hides icon and never triggers expiry
+    envState.units.raid1.auras = { { name = "Shadowform", expirationTime = 0, duration = 0 } }
+    envState.units.player.auras = envState.units.raid1.auras
+    fire("UNIT_AURA", "raid1")
+    assertTrue(not ovSelf.buttons.shadowform:IsShown(), "Active permanent Shadowform hides icon")
+
+    -- Dropping Shadowform immediately re-surfaces icon
+    envState.units.raid1.auras = {}
+    envState.units.player.auras = {}
+    fire("UNIT_AURA", "raid1")
+    assertTrue(ovSelf.buttons.shadowform:IsShown(), "Dropped Shadowform re-surfaces icon")
+
+    ns.HandleSlashCommand("buff shadowform off")
+    assertTrue(not ovSelf.buttons.shadowform:IsShown(), "/sb buff shadowform off hides icon")
+    ns.HandleSlashCommand("buff shadowform on")
+    assertTrue(ovSelf.buttons.shadowform:IsShown(), "/sb buff shadowform on restores icon")
+    AssertZeroTaint()
+end)
+
+runTest("Mage Armor: mutually exclusive Molten/Mage/Ice/Frost, priority, right-click alt, /sb armor & self-only", function()
+    -- Leveling Mage with only Frost Armor R1
+    local nsLow = SetupWorld({
+        playerClass = "MAGE",
+        knownSpells = { 1459, 168 },
+    })
+    local lowOv = nsLow.GetOverlayForFrame(PlayerFrame)
+    assertTrue(lowOv.buttons.armor and lowOv.buttons.armor:IsShown(), "Low-level Mage shows Frost Armor")
+    assertEq(lowOv.buttons.armor:GetAttribute("spell1"), "Frost Armor", "Frost Armor spell1")
+    assertEq(lowOv.buttons.armor:GetAttribute("spell2"), nil, "Only 1 armor known -> no spell2")
+
+    -- Learning Ice Armor supersedes Frost Armor (no obsolete Frost right-click)
+    envState.knownSpells[7302] = true
+    local handler = nsLow.evtFrame:GetScript("OnEvent")
+    handler(nsLow.evtFrame, "SPELLS_CHANGED")
+    assertEq(lowOv.buttons.armor:GetAttribute("spell1"), "Ice Armor", "Ice Armor supersedes Frost Armor")
+    assertEq(lowOv.buttons.armor:GetAttribute("spell2"), nil, "Frost Armor not offered as right-click once Ice Armor is known")
+
+    -- Level 60 Mage with Molten + Mage + Ice + Frost
+    local ns, fire = SetupWorld({
+        playerClass = "MAGE",
+        knownSpells = { 10157, 23028, 168, 10220, 22783, 428741 },
+        now = 1000,
+    })
+    local pOv = ns.GetOverlayForFrame(PlayerFrame)
+    assertTrue(pOv.buttons.armor and pOv.buttons.armor:IsShown(), "Mage sees Armor on PlayerFrame")
+    assertEq(pOv.buttons.armor:GetAttribute("spell1"), "Molten Armor", "auto prefers Molten Armor left-click")
+    assertEq(pOv.buttons.armor:GetAttribute("spell2"), "Mage Armor", "auto binds Mage Armor right-click")
+    assertEq(pOv.buttons.armor:GetAttribute("unit"), "player", "Armor binds unit=player")
+
+    -- ANY active armor satisfies the mutually exclusive check (Ice Armor hides Molten prompt!)
+    envState.units.player.auras = { { name = "Ice Armor", expirationTime = 2800, duration = 1800 } }
+    fire("UNIT_AURA", "player")
+    assertTrue(not pOv.buttons.armor:IsShown(), "Active Ice Armor satisfies Mage Armor check")
+
+    -- Expiring Ice Armor (<10% remaining = 150s / 1800s) surfaces expiring countdown
+    envState.units.player.auras = { { name = "Ice Armor", expirationTime = 1150, duration = 1800 } }
+    fire("UNIT_AURA", "player")
+    assertTrue(pOv.buttons.armor:IsShown(), "Expiring Ice Armor surfaces warning")
+    assertEq(pOv.buttons.armor:GetAlpha(), 0.65, "Expiring armor alpha 0.65")
+    assertEq(pOv.buttons.armor.text:GetText(), "2m", "Expiring armor countdown '2m'")
+
+    -- /sb armor preference switches primary/secondary spells cleanly
+    envState.units.player.auras = {}
+    ns.HandleSlashCommand("armor mage")
+    assertEq(pOv.buttons.armor:GetAttribute("spell1"), "Mage Armor", "/sb armor mage sets left-click to Mage Armor")
+    assertEq(pOv.buttons.armor:GetAttribute("spell2"), "Molten Armor", "/sb armor mage sets right-click to Molten Armor")
+
+    ns.HandleSlashCommand("armor ice")
+    assertEq(pOv.buttons.armor:GetAttribute("spell1"), "Ice Armor", "/sb armor ice sets left-click to Ice Armor")
+    assertEq(pOv.buttons.armor:GetAttribute("spell2"), "Molten Armor", "/sb armor ice sets right-click to Molten Armor")
+
+    -- In raid: armor appears ONLY on Mage's own raid frame, never on ally Mage or Warrior
+    envState.inRaid = true
+    envState.units.raid1 = { guid = "Player-0002", class = "MAGE",    subgroup = 1, auras = {} }
+    envState.units.raid2 = { guid = "Player-0001", class = "MAGE",    subgroup = 1, auras = {} } -- player
+    envState.units.raid3 = { guid = "Player-0003", class = "WARRIOR", subgroup = 1, auras = {} }
+    for i = 1, 3 do
+        _G["CompactRaidFrame" .. i] = CreateBlizzardUnitFrame("CompactRaidFrame" .. i, "raid" .. i)
+    end
+    fire("RAID_ROSTER_UPDATE")
+
+    local ovAllyMage = ns.GetOverlayForFrame(_G.CompactRaidFrame1)
+    local ovSelfMage = ns.GetOverlayForFrame(_G.CompactRaidFrame2)
+    local ovWar      = ns.GetOverlayForFrame(_G.CompactRaidFrame3)
+    assertTrue(not ovAllyMage.buttons.armor, "Ally Mage never gets Armor icon")
+    assertTrue(not ovWar.buttons.armor, "Warrior never gets Armor icon")
+    assertTrue(ovSelfMage.buttons.armor and ovSelfMage.buttons.armor:IsShown(), "Own raid frame shows Armor")
+    assertEq(ovSelfMage.buttons.armor:GetAttribute("unit"), "player", "Raid Armor binds unit=player")
+
+    ns.HandleSlashCommand("buff armor off")
+    assertTrue(not ovSelfMage.buttons.armor:IsShown(), "/sb buff armor off hides icon")
     AssertZeroTaint()
 end)
 

@@ -2,6 +2,12 @@
 
 All notable changes to **SideBuffs** are documented in this file.
 
+## Unreleased
+
+- **Priest Self-Buffs (Inner Fire & Shadowform)**: Added self-only tracking for **Inner Fire** (Ranks 1–6: `588`, `7128`, `602`, `1006`, `10951`, `10952`) and **Shadowform** (`15473`), both enabled by default and toggleable via `/sb config` or `/sb buff innerfire|shadowform on|off`. Shadowform automatically stays hidden for Priests who do not know the spell.
+- **Mage Armor Self-Buff (Mutually Exclusive)**: Added self-only tracking for **Molten Armor**, **Mage Armor**, **Ice Armor**, and **Frost Armor** (`armor`, ON by default). Any active Mage armor hides the icon; Left-click casts your preferred armor (`auto` picks highest priority known: Molten > Mage > Ice > Frost) and Right-click casts your next known armor. Customize via `/sb config` or `/sb armor auto|molten|mage|ice|frost`.
+- **Self-Buff Secure Click Binding**: All self-only buffs (`targetFilter = "self"`) show exclusively on your own frame (solo `PlayerFrame`, party, or raid) and bind secure click attributes directly to `"player"`.
+
 ## 1.1.0 (2026-12-08)
 
 - **Auto Inside-Frame Raid Layout**: Added `placement = "auto"` (default), placing compact `16px` icons inside the `BOTTOMRIGHT` corner of each unit's own frame in raids and multi-column layouts (with automatic visible `powerBar` clearance), eliminating neighbor-column overlap while keeping outside `side` placement (`20px`) for 5-man party frames and solo `PlayerFrame`.

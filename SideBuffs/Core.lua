@@ -18,7 +18,7 @@ local function ReadTOCVersion()
             return ver
         end
     end
-    return "1.1.0"
+    return "1.2.0"
 end
 
 ns.VERSION = ReadTOCVersion()
@@ -108,6 +108,7 @@ ns.DEFAULTS = {
     expiringAlpha   = 0.65,          -- 0.2..1.0
     outOfRangeAlpha = 0.45,          -- 0.1..1.0
     thornsMode      = "default",     -- "default" | "tanks" | "self" | "everyone" | "off"
+    mageArmor       = "auto",        -- "auto" | "molten" | "mage" | "ice" | "frost"
 }
 
 ns.VALID_PLACEMENTS = {
@@ -133,6 +134,14 @@ ns.VALID_THORNS_MODES = {
     self     = true,
     everyone = true,
     off      = true,
+}
+
+ns.VALID_MAGE_ARMORS = {
+    auto   = true,
+    molten = true,
+    mage   = true,
+    ice    = true,
+    frost  = true,
 }
 
 local function SanitizeOffset(raw, fallback)
@@ -167,6 +176,9 @@ local function SanitizeDB(db)
     end
     if not ns.VALID_THORNS_MODES[db.thornsMode] then
         db.thornsMode = ns.DEFAULTS.thornsMode
+    end
+    if not ns.VALID_MAGE_ARMORS[db.mageArmor] then
+        db.mageArmor = ns.DEFAULTS.mageArmor
     end
 
     local iconSize = tonumber(db.iconSize)

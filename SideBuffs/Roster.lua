@@ -173,6 +173,8 @@ function ns.UnitIsEligibleForBuff(unit, def)
         return true
     elseif filter == "mana" then
         return ns.UnitHasManaClass(unit)
+    elseif filter == "self" then
+        return UnitIsUnit and UnitIsUnit(unit, "player") or false
     elseif filter == "thorns" then
         local mode = ns.EffectiveThornsMode()
         if mode == "off" then
@@ -279,6 +281,25 @@ end
 -- Returns: primarySpell, iconTex, secondarySpell, primaryLabel, secondaryLabel, tipNote, meta
 function ns.GetActiveCastSpell(def, unit)
     if not def then return nil, nil, nil, nil, nil, nil, nil end
+
+    if def.variants then
+        local primary, secondary = ns.ResolveBuffVariants(def)
+        if not primary then return nil, nil, nil, nil, nil, nil, nil end
+        local pSpell, pLabel = FormatRankBinding(primary.name, primary.maxRank, primary.maxRank)
+        local sSpell, sLabel = nil, nil
+        if secondary then
+            sSpell, sLabel = FormatRankBinding(secondary.name, secondary.maxRank, secondary.maxRank)
+        end
+        local primaryID = (primary.maxRank and primary.maxRank.id) or primary.spellID
+        return pSpell, primary.icon, sSpell, pLabel, sLabel, nil, {
+            isGroup        = false,
+            missingCount   = 0,
+            inRangeMissing = 0,
+            missingReagent = false,
+            primarySpellID = primaryID,
+            rangeSpellID   = primaryID,
+        }
+    end
 
     local targetLevel = unit and ns.SafeUnitLevel(unit) or nil
     local sRank = def.knowsSingle and PickSingleRank(def, targetLevel) or nil

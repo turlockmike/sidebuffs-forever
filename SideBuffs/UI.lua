@@ -550,6 +550,7 @@ local function RenderSlot(
     local db        = ns.db or ns.DEFAULTS
     local inCombat  = (InCombatLockdown and InCombatLockdown()) and true or false
     local wantClick = (db.clickToCast == true)
+    local castUnit  = (def.targetFilter == "self") and "player" or unit
 
     local bid = def.id
     local btn = ov.buttons[bid]
@@ -569,12 +570,12 @@ local function RenderSlot(
         ApplyVisualState(btn, def, iconTex, alpha, inRange, expiring, rem, meta)
 
         local init = not btn._attrsInit
-        if init or btn._boundUnit ~= unit then
-            btn:SetAttribute("unit", unit)
-            btn:SetAttribute("unit1", unit)
-            btn:SetAttribute("unit2", unit)
-            btn._boundUnit = unit
-            btn._unit      = unit
+        if init or btn._boundUnit ~= castUnit then
+            btn:SetAttribute("unit", castUnit)
+            btn:SetAttribute("unit1", castUnit)
+            btn:SetAttribute("unit2", castUnit)
+            btn._boundUnit = castUnit
+            btn._unit      = castUnit
         end
         if init or btn._boundSpell1 ~= primarySpell then
             btn:SetAttribute("type1", "spell")
@@ -620,7 +621,7 @@ local function RenderSlot(
 
     -- 2) In combat with an already-shown secure button bound to the same unit ->
     --    keep it at its locked slot & keep its bound icon/spell/tooltip consistent!
-    if wantClick and btn and inCombat and btn:IsShown() and btn._boundUnit == unit then
+    if wantClick and btn and inCombat and btn:IsShown() and btn._boundUnit == castUnit then
         if fb and fb:IsShown() then fb:Hide() end
         btn._tipTitle     = btn._boundTipTitle or def.tipTitle
         btn._tipPrimary   = btn._boundTipPrimary
